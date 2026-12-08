@@ -28,6 +28,9 @@ beforeEach(async () => {
     await setDoc(doc(db, 'users', 'engineer-1'), {
       role: 'engineer', active: true, updatedAt: serverTimestamp()
     });
+    await setDoc(doc(db, 'users', 'support-1'), {
+      role: 'support_agent', active: true, updatedAt: serverTimestamp()
+    });
     await setDoc(doc(db, 'users', 'finance-1'), {
       role: 'finance', active: true, updatedAt: serverTimestamp()
     });
@@ -156,5 +159,23 @@ describe('Firestore security gates', () => {
     const firestore = db('finance-1', { role: 'finance' });
     await assertSucceeds(getDoc(doc(firestore, 'users/engineer-1')));
     await assertFails(updateDoc(doc(firestore, 'users/engineer-1'), { role: 'super_admin' }));
+  });
+  test('support agent can add notes, change status and assign, but cannot close or forge sign-off', async () => {
+    const firestore = db('support-1', { role: 'support_agent' });
+    await assertSucceeds(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), {
+      notes: [{ txt: 'called client' }], status: 'awaiting-parts', assignedEngineer: 'Engineer One', updatedAt: serverTimestamp()
+    }));
+    await assertFails(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), { status: 'closed', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), { signoffTokenHash: 'forged', updatedAt: serverTimestamp() }));
+    await assertFails(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), { notes: [], updatedAt: new Date().toISOString() }));
+  });
+
+  test('support agent can read the staff directory and log a ticket', async () => {
+    const firestore = db('support-1', { role: 'support_agent' });
+    await assertSucceeds(getDoc(doc(firestore, 'users/engineer-1')));
+    await assertSucceeds(setDoc(doc(firestore, 'tickets/CIM-STAFF-1'), {
+      ref: 'CIM-STAFF-1', status: 'open', priority: 'medium', assignedEngineer: 'Unassigned',
+      createdAt: serverTimestamp(), updatedAt: serverTimestamp()
+    }));
   });
 });

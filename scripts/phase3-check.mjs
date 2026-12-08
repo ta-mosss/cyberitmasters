@@ -56,7 +56,8 @@ for (const file of sourceFiles) {
   assert(!/cdnjs\.cloudflare\.com.*react|unpkg\.com\/react|gstatic\.com\/firebasejs/i.test(content), `CDN React/Firebase reference remains in ${path.relative(root, file)}`);
 }
 
-for (const file of ['admin.html','super.html','client.html','engineer.html','support.html','management.html','clientsignoff.html','authorisation.html']) {
+// admin.html is intentionally kept as the support-agent console until the React portal has an equivalent.
+for (const file of ['super.html','client.html','engineer.html','support.html','management.html','clientsignoff.html','authorisation.html']) {
   assert(!fs.existsSync(path.join(root, 'public', file)), `Legacy portal remains publicly deployed: public/${file}`);
   assert(fs.existsSync(path.join(root, 'legacy-portals', file)), `Legacy portal rollback copy is missing: legacy-portals/${file}`);
 }

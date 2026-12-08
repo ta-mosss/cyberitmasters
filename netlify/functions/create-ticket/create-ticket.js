@@ -127,8 +127,6 @@ export const handler = async (event) => {
     const { db } = initAdmin();
 
     const counter = db.collection('meta').doc('counter');
-    const ticketDoc = db.collection('tickets').doc();
-
     let ref;
 
     await db.runTransaction(async (tx) => {
@@ -152,7 +150,7 @@ export const handler = async (event) => {
         { merge: true }
       );
 
-      tx.set(ticketDoc, {
+      tx.set(db.collection('tickets').doc(ref), {
         ref,
         ticketNumber: ref,
         clientName,

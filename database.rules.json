@@ -1,0 +1,27 @@
+{
+  "rules": {
+    ".read": false,
+    ".write": false,
+
+    "presence": {
+      ".read": "auth != null && (auth.token.admin === true || auth.token.role === 'super_admin' || auth.token.role === 'operations_manager' || auth.token.role === 'service_manager' || auth.token.role === 'dispatcher' || auth.token.role === 'finance' || auth.token.role === 'engineer' || auth.token.role === 'support_agent')",
+      "$key": {
+        ".write": "auth != null && (auth.token.admin === true || auth.token.role === 'super_admin' || auth.token.role === 'operations_manager' || auth.token.role === 'service_manager' || auth.token.role === 'dispatcher' || auth.token.role === 'finance' || auth.token.role === 'engineer' || auth.token.role === 'support_agent')"
+      }
+    },
+
+    "typing": {
+      "$ticketRef": {
+        ".read": "auth != null && (auth.token.admin === true || auth.token.role === 'super_admin' || auth.token.role === 'operations_manager' || auth.token.role === 'service_manager' || auth.token.role === 'dispatcher' || auth.token.role === 'finance' || auth.token.role === 'engineer' || auth.token.role === 'support_agent')",
+        ".write": "auth != null && (auth.token.admin === true || auth.token.role === 'super_admin' || auth.token.role === 'operations_manager' || auth.token.role === 'service_manager' || auth.token.role === 'dispatcher' || auth.token.role === 'finance' || auth.token.role === 'engineer' || auth.token.role === 'support_agent')"
+      }
+    },
+
+    "chats": {
+      "$ticketRef": {
+        ".read": "auth != null && (auth.token.admin === true || auth.token.role === 'super_admin' || auth.token.role === 'operations_manager' || auth.token.role === 'service_manager' || auth.token.role === 'dispatcher' || auth.token.role === 'finance' || auth.token.role === 'engineer' || auth.token.role === 'support_agent')",
+        ".write": "auth != null && (auth.token.admin === true || auth.token.role === 'super_admin' || auth.token.role === 'operations_manager' || auth.token.role === 'service_manager' || auth.token.role === 'dispatcher' || auth.token.role === 'finance' || auth.token.role === 'engineer' || auth.token.role === 'support_agent')"
+      }
+    }
+  }
+}

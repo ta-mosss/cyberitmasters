@@ -44,7 +44,7 @@ assert(ticket.includes('updateManagementTicket'), 'Management ticket editor is n
 assert(jobs.includes('createJobCard'), 'Management job creator is not connected to the trusted job function.');
 assert(rules.includes('function isManager()'), 'Manager security helper is missing.');
 assert(rules.includes('allow update: if isManager()'), 'Manager ticket/job update enforcement is missing from Firestore rules.');
-for (const legacyFile of ['admin.html','super.html','client.html','engineer.html','support.html','management.html','clientsignoff.html']) {
+for (const legacyFile of ['super.html','client.html','engineer.html','support.html','management.html','clientsignoff.html']) {
   assert(!fs.existsSync(path.join(root, 'public', legacyFile)), `Legacy portal remains publicly deployed: ${legacyFile}`);
 }
 assert(fs.existsSync(path.join(root, 'legacy-portals', 'management.html')), 'Legacy management portal was not preserved outside the public build.');

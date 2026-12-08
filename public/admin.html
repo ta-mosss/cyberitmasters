@@ -619,9 +619,9 @@ async function nextTicketNumber(){
   });
 }
 async function fsAdd(t){await db.collection("tickets").doc(t.ref).set(t);}
-async function fsUpdate(ref,ch){await db.collection("tickets").doc(ref).update({...ch,updatedAt:ts()});}
+async function fsUpdate(ref,ch){await tDoc(ref).update({...ch,updatedAt:sts()});}
 async function fsAppendTimeline(ref,event){
-  const refDoc=db.collection("tickets").doc(ref);
+  const refDoc=tDoc(ref);
   await db.runTransaction(async tx=>{
     const snap=await tx.get(refDoc);
     if(!snap.exists) throw new Error("Ticket no longer exists.");
@@ -634,14 +634,14 @@ async function fsAppendTimeline(ref,event){
     });
     // Keep the embedded MVP timeline bounded so ticket documents remain small.
     const trimmed=timeline.slice(-250);
-    tx.update(refDoc,{timeline:trimmed,updatedAt:ts()});
+    tx.update(refDoc,{timeline:trimmed,updatedAt:sts()});
   });
 }
 async function fsNote(ref,txt,type="note",engineer="",actor={}){
-  const s=await db.collection("tickets").doc(ref).get();
-  const data=s.data()||{};
+  const s=await tDoc(ref).get();
+  const data=deTs(s.data()||{});
   const notes=[...(data.notes||[]),{txt,at:ts(),type,engineer}];
-  await db.collection("tickets").doc(ref).update({notes,updatedAt:ts()});
+  await tDoc(ref).update({notes,updatedAt:sts()});
   await fsAppendTimeline(ref,{
     type:"note",
     title:type==="engineer-note"?"Engineer note added":"Internal note added",
@@ -652,6 +652,20 @@ async function fsNote(ref,txt,type="note",engineer="",actor={}){
   });
 }
 function ts(){return new Date().toISOString();}
+/* Server-side timestamp for top-level fields. Firestore rules require updatedAt == request.time,
+   so ticket writes use sts(); ts() (ISO text) is kept for values stored inside arrays. */
+function sts(){return firebase.firestore.FieldValue.serverTimestamp();}
+/* Tickets created by the customer portal / intake function store Firestore Timestamps.
+   This console expects ISO text, so convert on read. */
+function deTs(x){
+  if(x&&typeof x.toDate==="function"){try{return x.toDate().toISOString();}catch(e){return null;}}
+  if(Array.isArray(x)) return x.map(deTs);
+  if(x&&typeof x==="object"&&Object.getPrototypeOf(x)===Object.prototype){const o={};for(const k in x)o[k]=deTs(x[k]);return o;}
+  return x;
+}
+/* Some tickets (public intake) have a random document id; the console addresses tickets by ref. */
+const TICKET_DOC={};
+function tDoc(ref){return db.collection("tickets").doc(TICKET_DOC[ref]||ref);}
 function makeTktRef(num){return`CIM-${String(num).padStart(4,"0")}`;}
 
 /* ── HTML ESCAPING ──
@@ -1569,8 +1583,8 @@ async function listTeamUsersFromFirestore(){
       role:normaliseRole(x.role||"support_agent"),
       status:x.active===false?"disabled":"active",
       active:x.active!==false,
-      createdAt:x.createdAt||null,
-      updatedAt:x.updatedAt||null
+      createdAt:deTs(x.createdAt)||null,
+      updatedAt:deTs(x.updatedAt)||null
     };
   });
 }
@@ -2263,7 +2277,7 @@ function EmailTab({ticket,onSent,showToast,staffName,staffEmail}){
         sentBy:staffName||staffEmail||"engineer"
       };
 
-      const ticketRef=db.collection("tickets").doc(ticket.ref);
+      const ticketRef=tDoc(ticket.ref);
       await db.runTransaction(async tx=>{
         const snap=await tx.get(ticketRef);
         if(!snap.exists) throw new Error("Ticket no longer exists.");
@@ -2274,7 +2288,7 @@ function EmailTab({ticket,onSent,showToast,staffName,staffEmail}){
           emailThread:currentThread.slice(-100),
           emailLastOutboundAt:outboundMsg.sentAt,
           emailReplyTo:`tickets+${ticket.ref}@mbulahenigroup.co.za`,
-          updatedAt:ts()
+          updatedAt:sts()
         });
       });
       await fsAppendTimeline(ticket.ref,{
@@ -3675,7 +3689,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
       });
       const result=await res.json().catch(()=>({}));
       if(!res.ok||!result.success) throw new Error(result.error||"Sign-off failed.");
-      await db.collection("tickets").doc(ticket.ref).update({
+      await tDoc(ticket.ref).update({
         satisfaction:survey.satisfaction||"",
         serviceRating:Number(survey.serviceRating||0),
         responseTime:survey.responseTime||"",
@@ -3684,7 +3698,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
         closedAt:ts(),
         resolvedAt:ticket.resolvedAt||ts(),
         status:"closed",
-        updatedAt:ts()
+        updatedAt:sts()
       });
       try{await sendSysMsg(ticket.ref,`Client sign-off captured — ${clientName.trim()} · ${Number(survey.serviceRating||0)}/5 · ${survey.satisfaction||"no satisfaction selected"}`);}catch(e){}
       showToast("Client sign-off + CSAT saved ✓");
@@ -3698,7 +3712,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
     const mins=Number(entry.minutes)||0;
     if(mins<1) return;
     try{
-      const ref=db.collection("tickets").doc(ticket.ref);
+      const ref=tDoc(ticket.ref);
       const existing=await ref.get();
       if(!existing.exists) throw new Error("Ticket no longer exists.");
       const current=existing.data()||{};
@@ -3723,7 +3737,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
         billableMinutes:oldBillable+(entry.billable?mins:0),
         timeEntryCount:oldCount+1,
         timeByEngineer:byEngineer,
-        updatedAt:ts()
+        updatedAt:sts()
       });
       await fsAppendTimeline(ticket.ref,{
         type:"time",
@@ -4444,7 +4458,7 @@ function Root(){
     if(!adminUser){ setTickets([]); setDbLoading(false); return; }
     setDbLoading(true);
     const unsub=db.collection("tickets").orderBy("createdAt","desc").limit(500)
-      .onSnapshot(snap=>{setTickets(snap.docs.map(d=>({id:d.id,...d.data()})));setDbLoading(false);},
+      .onSnapshot(snap=>{setTickets(snap.docs.map(d=>{const x=deTs(d.data());if(x.ref)TICKET_DOC[x.ref]=d.id;return {id:d.id,...x};}));setDbLoading(false);},
       err=>{console.error(err);setDbLoading(false);showToast("Firebase error","error");});
     return()=>unsub();
   },[adminUser]);
@@ -4539,7 +4553,7 @@ function Root(){
     actorName:adminUser?.email||"Customer Portal"
   }]
 };
-      await db.collection("tickets").doc(ref).set(ticket);
+      await db.collection("tickets").doc(ref).set({...ticket,createdAt:sts(),updatedAt:sts()});
       try{await runAutomationForTicket(ticket,{eventType:"created",actor:{actorEmail:adminUser?.email||auth.currentUser?.email||"Customer Portal"}});}catch(e){console.warn("Create automation failed",e);}
       if(photos&&photos.length){
         const result=await savePhotosForTicket(ref,photos);
