@@ -171,6 +171,8 @@ exports.handler = async (event) => {
         throw Object.assign(new Error('This sign-off link is invalid, expired, or already used.'), { statusCode: 409 });
       }
       if (!['resolved','awaiting-signoff'].includes(current.status)) throw Object.assign(new Error('Ticket is not ready for sign-off.'), { statusCode: 409 });
+      const jobRef = db.collection('jobs').doc(`jobcard_${result.refDoc.id}`);
+      const jobSnap = await tx.get(jobRef);
       tx.update(result.refDoc, {
         status: 'closed',
         clientSignoff: signoff,
@@ -187,6 +189,22 @@ exports.handler = async (event) => {
       });
       const auditRef = db.collection('client_signoffs').doc();
       tx.create(auditRef, { ticketRef: result.ref, ...signoff, status: 'closed_via_portal', createdAt: FieldValue.serverTimestamp() });
+      if (jobSnap.exists) {
+        const nextRevision = Number(jobSnap.data().revision || 1) + 1;
+        const update = { customerSignoff: signoff, revision: nextRevision, updatedAt: FieldValue.serverTimestamp(), lastUpdatedBy: 'customer-signoff' };
+        tx.update(jobRef, update);
+        tx.update(result.refDoc, { jobCardRevision: nextRevision, jobCardUpdatedAt: FieldValue.serverTimestamp() });
+        tx.set(jobRef.collection('revisions').doc(String(nextRevision).padStart(4, '0')), {
+          revision: nextRevision, action: 'customer-signoff', changedBy: 'customer',
+          changedByName: signoff.clientName, changedByRole: 'customer',
+          snapshot: { ...jobSnap.data(), ...update }, createdAt: FieldValue.serverTimestamp(),
+        });
+        tx.set(db.collection('auditLogs').doc(), {
+          action: 'jobcard.updated', jobId: jobRef.id, jobNumber: jobSnap.data().jobNumber || jobRef.id,
+          ticketRef: result.ref, actor: signoff.clientName, actorRole: 'customer', revision: nextRevision,
+          createdAt: FieldValue.serverTimestamp(),
+        });
+      }
     });
     return json(200, { success: true, message: 'Client sign-off recorded and ticket closed.' }, event);
   } catch (error) {

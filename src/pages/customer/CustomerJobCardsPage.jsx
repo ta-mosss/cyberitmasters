@@ -1,0 +1,7 @@
+import { useOutletContext } from 'react-router-dom';
+import { Card, Empty } from '../management/ManagementShared';
+
+export default function CustomerJobCardsPage() {
+  const { jobCards = [] } = useOutletContext();
+  return <div className="management-page"><Card title="My Job Cards" eyebrow="COMPLETED SERVICE HISTORY">{jobCards.length ? <div className="customer-file-list">{jobCards.map((job) => <article key={job.id} className="customer-jobcard-print"><strong>{job.jobNumber || job.id}</strong><span>{job.ticketRef || 'Service'} · {job.ticketInformation?.issueTitle || 'Completed work'}</span>{job.workPerformed && <p>{job.workPerformed}</p>}{job.recommendations && <small>Recommendations: {job.recommendations}</small>}{job.customerSignoff?.signed && <small>Customer sign-off: {job.customerSignoff.clientName || 'Signed'} · {job.customerSignoff.signedAt?.seconds ? new Date(job.customerSignoff.signedAt.seconds * 1000).toLocaleDateString('en-ZA') : 'Completed'}</small>}<small>{job.completionDate ? new Date(job.completionDate).toLocaleDateString('en-ZA') : 'Date unavailable'} · Revision {job.revision || 1}</small><button type="button" className="portal-button portal-button-secondary" onClick={() => window.print()}>Download / Print PDF</button>{job.attachments?.map((file, i) => <a key={file.path || i} href={file.url} target="_blank" rel="noreferrer">{file.name || 'Attachment'} ↗</a>)}</article>)}</div> : <Empty>No completed job cards are available yet.</Empty>}</Card></div>;
+}
