@@ -22,7 +22,7 @@ service cloud.firestore {
     function isStaff() {
       return activeUser() && userRole() in [
         'super_admin','operations_manager','service_manager','dispatcher',
-        'finance','engineer','support_agent'
+        'finance','engineer','support_agent','sales'
       ];
     }
     function isManager() {
@@ -39,6 +39,7 @@ service cloud.firestore {
     function isFinance() {
       return activeUser() && userRole() == 'finance';
     }
+    function isSales() { return activeUser() && userRole() == 'sales'; }
     function isSuperAdmin() {
       return activeUser() && userRole() == 'super_admin';
     }
@@ -127,6 +128,9 @@ service cloud.firestore {
                 || (canonicalTicketStatus(request.resource.data.status) && request.resource.data.status != 'closed'))
             && (!('closedAt' in request.resource.data.diff(resource.data).affectedKeys()) || resource.data.status == 'closed')
             && request.resource.data.updatedAt == request.time)
+        || (isSales()
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes','updatedAt'])
+            && request.resource.data.updatedAt == request.time)
         || (ownsTicket(resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'preferredDate','preferredTime','address','attachments','updatedAt'
@@ -203,7 +207,7 @@ service cloud.firestore {
       allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid));
       allow create: if isManager();
       allow update: if isManager() || (isEngineer() && resource.data.assignedEngineerId == request.auth.uid);
-      allow delete: if isManager();
+      allow delete: if isSuperAdmin();
     }
 
     match /quotes/{id} {
@@ -222,10 +226,10 @@ service cloud.firestore {
       allow read: if isManager() || isFinance();
       // Management mutations are client-initiated, so the audit entry is
       // allowed only in the same manager session and only for ticket/job edits.
-      allow create: if isManager()
+      allow create: if (isManager() || isSales())
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.actorRole == userRole()
-        && request.resource.data.action in ['ticket.updated','job.updated']
+        && request.resource.data.action in ['ticket.updated','job.updated','ticket.note_added']
         && request.resource.data.createdAt == request.time;
       allow update, delete: if false;
     }

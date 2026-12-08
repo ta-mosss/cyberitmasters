@@ -3,7 +3,7 @@ const { verifyStaff } = require('../_lib/auth');
 
 const ROLES = new Set([
   'super_admin','operations_manager','service_manager','dispatcher',
-  'finance','engineer','support_agent','customer'
+  'finance','engineer','support_agent','sales','customer'
 ]);
 
 exports.handler = async (event) => {

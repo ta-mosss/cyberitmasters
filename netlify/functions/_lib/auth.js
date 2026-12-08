@@ -11,6 +11,7 @@ const STAFF_ROLES = new Set([
   'finance',
   'engineer',
   'support_agent',
+  'sales',
 ]);
 
 const MANAGER_ROLES = new Set([

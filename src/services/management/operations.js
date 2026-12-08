@@ -39,7 +39,7 @@ export const MANAGEMENT_NAV = [
 ];
 
 const STAFF_ROLES = new Set([
-  'super_admin', 'operations_manager', 'service_manager', 'dispatcher', 'finance', 'engineer', 'support_agent',
+  'super_admin', 'operations_manager', 'service_manager', 'dispatcher', 'finance', 'engineer', 'support_agent', 'sales',
 ]);
 
 export function isManagementRole(role) {
@@ -97,6 +97,29 @@ export async function updateManagementTicket(ticket, changes, actor) {
   await batch.commit();
 }
 
+
+export async function appendSalesNote(ticket, text, actor, { clientVisible = false } = {}) {
+  assertFirebase();
+  const clean = String(text || '').trim();
+  if (!clean) return null;
+  const note = {
+    id: crypto.randomUUID(), txt: clean.slice(0, 6000),
+    author: actor?.email || actor?.displayName || 'Sales',
+    authorId: actor?.uid || null, authorRole: 'sales', source: 'sales', type: clientVisible ? 'client-visible' : 'internal-only',
+    at: new Date().toISOString(),
+  };
+  const notes = [...(Array.isArray(ticket.notes) ? ticket.notes : []), note];
+  const batch = writeBatch(db);
+  batch.update(doc(db, 'tickets', ticket.id), { notes, updatedAt: serverTimestamp() });
+  batch.set(doc(collection(db, 'auditLogs')), {
+    action: 'ticket.note_added', ticketRef: ticket.ref || ticket.ticketNumber || ticket.id,
+    ticketId: ticket.id, actor: actor?.email || actor?.uid || 'sales',
+    actorUid: actor?.uid || null, actorRole: 'sales', createdAt: serverTimestamp(),
+  });
+  await batch.commit();
+  return note;
+}
+
 export async function appendManagementNote(ticket, text, actor) {
   const clean = String(text || '').trim();
   if (!clean) return null;
@@ -107,6 +130,7 @@ export async function appendManagementNote(ticket, text, actor) {
     authorId: actor?.uid || null,
     at: new Date().toISOString(),
     source: 'management',
+    type: 'internal-only',
   };
   const notes = [...(Array.isArray(ticket.notes) ? ticket.notes : []), note];
   await updateManagementTicket(ticket, { notes }, actor);
@@ -152,7 +176,7 @@ export async function createJobCard(payload) {
 // email or an internal staff address, which is what keeps this from being an
 // open mail relay. A true send-to-anyone composer would need a separate,
 // more heavily rate-limited endpoint - ask if that's actually needed.
-export async function sendTicketEmail({ ticketId, to, subject, body }) {
+export async function sendTicketEmail({ ticketId, to, subject, body, attachments = [] }) {
   assertFirebase();
   const current = auth?.currentUser;
   if (!current) throw new Error('Your session has expired. Please sign in again.');
@@ -160,7 +184,7 @@ export async function sendTicketEmail({ ticketId, to, subject, body }) {
   const response = await fetch('/.netlify/functions/send-ticket-email', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ ticketId, to, subject, body }),
+    body: JSON.stringify({ ticketId, to, subject, body, attachments }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok || !result.success) throw new Error(result.error || 'Could not send email.');
@@ -194,6 +218,22 @@ export async function teamAdminRequest(action, payload = {}) {
   if (!response.ok || result.ok === false || result.success === false) {
     throw new Error(result.message || result.error || 'Team administration request failed.');
   }
+  return result;
+}
+
+
+export async function customerAdminRequest(action, payload = {}) {
+  assertFirebase();
+  const current = auth?.currentUser;
+  if (!current) throw new Error('Your session has expired. Please sign in again.');
+  const token = await current.getIdToken(true);
+  const response = await fetch('/.netlify/functions/customer-admin', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.success) throw new Error(result.error || 'Customer administration failed.');
   return result;
 }
 

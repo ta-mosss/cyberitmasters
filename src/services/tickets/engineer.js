@@ -91,15 +91,17 @@ export async function updateEngineerTicket(ticketId, changes) {
   });
 }
 
-export async function appendEngineerNote(ticket, { text, engineerId, engineerName }) {
+export async function appendEngineerNote(ticket, { text, engineerId, engineerName, clientVisible = false }) {
   assertFirebase();
   const nextNote = {
     id: crypto.randomUUID(),
     txt: text.trim(),
     author: engineerName,
     authorId: engineerId,
-    at: new Date().toISOString(),
+    authorRole: 'engineer',
     source: 'engineer',
+    type: clientVisible ? 'client-visible' : 'internal-only',
+    at: new Date().toISOString(),
   };
   const notes = [...(Array.isArray(ticket.notes) ? ticket.notes : []), nextNote];
   await updateEngineerTicket(ticket.id, { notes });
