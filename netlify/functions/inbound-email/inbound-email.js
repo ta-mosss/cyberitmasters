@@ -50,7 +50,7 @@ function extractTicketId(email) {
     email?.to,
   ].map(String);
   for (const value of candidates) {
-    const match = value.match(/CIM-[A-Z0-9-]{6,}/i);
+    const match = value.match(/CIM-[A-Z0-9-]{4,}/i);
     if (match) return match[0].toUpperCase();
     const plus = value.match(/tickets\+([^@]+)@/i);
     if (plus) return plus[1];

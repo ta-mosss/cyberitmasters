@@ -84,6 +84,17 @@ export const handler = async (event) => {
   const modelNumber = clean(body.modelNumber, 100);
   const serialNumber = clean(body.serialNumber, 100);
 
+  // Attachments are uploaded straight to R2 via get-upload-url; only accept
+  // links that point at our own bucket's public domain.
+  const r2Base = process.env.R2_PUBLIC_DOMAIN ? `https://${process.env.R2_PUBLIC_DOMAIN}/tickets/` : null;
+  const attachments = r2Base && Array.isArray(body.attachments)
+    ? body.attachments
+        .map((u) => String(u || '').trim())
+        .filter((u) => u.length < 600 && u.startsWith(r2Base))
+        .slice(0, 6)
+        .map((url) => ({ name: decodeURIComponent(url.split('/').pop()).replace(/^\d+-/, ''), url, source: 'r2' }))
+    : [];
+
   if (!clientName) {
     return json(400, { error: 'Full name is required.' }, event);
   }
@@ -170,7 +181,7 @@ export const handler = async (event) => {
         notes: [],
         quotationRef: '',
         parts: [],
-        attachments: [],
+        attachments,
         loggedBy: 'customer',
         source: 'public-intake',
         createdAt: FieldValue.serverTimestamp(),

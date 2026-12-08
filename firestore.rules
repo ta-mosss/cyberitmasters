@@ -53,7 +53,7 @@ service cloud.firestore {
     }
     function canonicalTicketStatus(value) {
       return value in [
-        'open','new','assigned','in-progress','awaiting-customer','awaiting-parts',
+        'open','new','assigned','in-progress','on-hold','awaiting-customer','awaiting-parts',
         'scheduled','en-route','onsite','pending','awaiting-authorisation',
         'awaiting-payment','quoted','resolved','awaiting-signoff','closed'
       ];
@@ -89,15 +89,18 @@ service cloud.firestore {
       allow update: if (isManager() && request.resource.data.updatedAt == request.time)
         || (isStaff() && userRole() == 'engineer' && assignedToTicket(resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
-              'status','notes','attachments','timeSpentMinutes',
-              'workLastStoppedAt','workStartedAt','updatedAt'
+              'status','engineerStatus','engineerId','engineerName','notes','attachments',
+              'timeSpentMinutes','workLastStoppedAt','workStartedAt','updatedAt'
             ])
-            && request.resource.data.status in [
-              'open','assigned','in-progress','on-hold','awaiting-customer',
-              'awaiting-parts','scheduled','en-route','onsite','pending',
-              'awaiting-authorisation','resolved'
-            ]
-            && canonicalTicketStatus(request.resource.data.status)
+            && (!('engineerId' in request.resource.data.diff(resource.data).affectedKeys())
+                || request.resource.data.engineerId == request.auth.uid)
+            && (request.resource.data.status == resource.data.status || (
+              request.resource.data.status in [
+                'open','assigned','in-progress','on-hold','awaiting-customer',
+                'awaiting-parts','scheduled','en-route','onsite','pending',
+                'awaiting-authorisation','resolved'
+              ]
+              && canonicalTicketStatus(request.resource.data.status)))
             && request.resource.data.updatedAt == request.time)
         || (ownsTicket(resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -119,7 +122,7 @@ service cloud.firestore {
     }
 
     match /users/{id} {
-      allow read: if isStaff() && (id == request.auth.uid || isManager());
+      allow read: if isStaff() && (id == request.auth.uid || isManager() || isFinance());
       allow create: if isSuperAdmin() || (signedIn() && id == request.auth.uid && request.resource.data.role == 'customer');
       // Self-service profile edits cannot change identity, role or activation.
       allow update: if isSuperAdmin() || (
@@ -173,7 +176,8 @@ service cloud.firestore {
 
     match /assets/{id} {
       allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid));
-      allow create, update: if isManager() || (isEngineer() && resource.data.assignedEngineerId == request.auth.uid);
+      allow create: if isManager();
+      allow update: if isManager() || (isEngineer() && resource.data.assignedEngineerId == request.auth.uid);
       allow delete: if isManager();
     }
 
@@ -190,7 +194,7 @@ service cloud.firestore {
     }
 
     match /auditLogs/{id} {
-      allow read: if isManager();
+      allow read: if isManager() || isFinance();
       // Management mutations are client-initiated, so the audit entry is
       // allowed only in the same manager session and only for ticket/job edits.
       allow create: if isManager()

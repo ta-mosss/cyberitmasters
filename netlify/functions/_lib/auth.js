@@ -29,6 +29,8 @@ function initAdmin() {
     initializeApp({
       credential: cert(serviceAccount),
       projectId: process.env.FIREBASE_PROJECT_ID,
+      // Needed by getStorage().bucket() (e.g. ticket email attachments).
+      storageBucket: process.env.FIREBASE_STORAGE_BUCKET,
     });
   }
 

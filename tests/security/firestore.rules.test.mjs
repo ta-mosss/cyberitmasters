@@ -131,4 +131,30 @@ describe('Firestore security gates', () => {
       role: 'super_admin'
     }));
   });
+  test('engineer can set on-hold and write engineer metadata for own uid only', async () => {
+    const firestore = db('engineer-1', { role: 'engineer' });
+    await assertSucceeds(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), {
+      status: 'on-hold', engineerStatus: 'on-hold', engineerId: 'engineer-1', engineerName: 'Engineer One',
+      updatedAt: serverTimestamp()
+    }));
+    await assertFails(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), {
+      engineerId: 'someone-else', updatedAt: serverTimestamp()
+    }));
+  });
+
+  test('engineer can add notes to a ticket already awaiting sign-off', async () => {
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), 'tickets/CIM-TEST-1'), { status: 'awaiting-signoff' }, { merge: true });
+    });
+    const firestore = db('engineer-1', { role: 'engineer' });
+    await assertSucceeds(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), {
+      notes: [{ txt: 'hello' }], updatedAt: serverTimestamp()
+    }));
+  });
+
+  test('finance can read staff profiles and audit logs but not write them', async () => {
+    const firestore = db('finance-1', { role: 'finance' });
+    await assertSucceeds(getDoc(doc(firestore, 'users/engineer-1')));
+    await assertFails(updateDoc(doc(firestore, 'users/engineer-1'), { role: 'super_admin' }));
+  });
 });

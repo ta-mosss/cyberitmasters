@@ -85,7 +85,10 @@ export async function resolveUserContext(user) {
       : [];
 
   const roles = [...new Set([...claimRoles, ...profileRoles].filter(Boolean))];
-  if (!roles.length && customerProfile) roles.push('customer');
+  // New sign-ups fire onAuthStateChanged before their customers/{uid} profile is
+  // written, so a signed-in user with no staff role is treated as a customer.
+  // Access is still enforced by Firestore rules, not by this client-side role.
+  if (!roles.length) roles.push('customer');
   const role = roles[0] || null;
 
   return {

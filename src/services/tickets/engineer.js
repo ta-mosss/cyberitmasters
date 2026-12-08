@@ -39,6 +39,11 @@ export const ENGINEER_STATUS_META = {
   closed: { label: 'Closed', tone: 'slate' },
 };
 
+// Statuses an engineer may set; awaiting-signoff/closed go through the authorise function.
+export const ENGINEER_SETTABLE_STATUSES = ENGINEER_STATUSES.filter(
+  (status) => !['awaiting-signoff', 'closed'].includes(status),
+);
+
 export const ACTIVE_ENGINEER_STATUSES = ENGINEER_STATUSES.filter(
   (status) => !['resolved', 'closed'].includes(status),
 );
@@ -50,16 +55,19 @@ function cleanTicket(snapshot) {
 export function subscribeToEngineerTickets(uid, engineerName, onChange, onError) {
   assertFirebase();
   const sources = [
-    query(collection(db, 'tickets'), where('assignedEngineerId', '==', uid)),
+    { q: query(collection(db, 'tickets'), where('assignedEngineerId', '==', uid)), optional: false },
   ];
 
+  // Legacy name-based assignments. Firestore rules only allow reads scoped to
+  // assignedEngineerId/assignedUid, so this query is rejected unless the rules
+  // are relaxed; it is treated as best-effort and must not break the main feed.
   if (engineerName) {
-    sources.push(query(collection(db, 'tickets'), where('assignedEngineer', '==', engineerName)));
+    sources.push({ q: query(collection(db, 'tickets'), where('assignedEngineer', '==', engineerName)), optional: true });
   }
 
   const byId = new Map();
-  const unsubs = sources.map((source) => onSnapshot(
-    source,
+  const unsubs = sources.map(({ q, optional }) => onSnapshot(
+    q,
     (snapshot) => {
       snapshot.docs.forEach((entry) => byId.set(entry.id, cleanTicket(entry)));
       const ordered = [...byId.values()].sort((a, b) => {
@@ -69,7 +77,7 @@ export function subscribeToEngineerTickets(uid, engineerName, onChange, onError)
       });
       onChange(ordered);
     },
-    onError,
+    (error) => { if (optional) console.warn('[engineer] legacy name-based feed unavailable:', error?.code || error); else onError?.(error); },
   ));
 
   return () => unsubs.forEach((unsubscribe) => unsubscribe());
