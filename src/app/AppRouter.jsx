@@ -25,6 +25,7 @@ import CustomerRequestPage from '../pages/customer/CustomerRequestPage';
 import CustomerAssetsPage from '../pages/customer/CustomerAssetsPage';
 import CustomerBillingPage from '../pages/customer/CustomerBillingPage';
 import CustomerProfilePage from '../pages/customer/CustomerProfilePage';
+import CustomerJobCardsPage from '../pages/customer/CustomerJobCardsPage';
 import CustomerSignoffPage from '../pages/signoff/CustomerSignoffPage';
 import PublicTicketPage from '../pages/support/PublicTicketPage';
 import AuthorisationPage from '../pages/authorisation/AuthorisationPage';
@@ -50,6 +51,7 @@ export default function AppRouter() {
         <Route path="request" element={<CustomerRequestPage />} />
         <Route path="assets" element={<CustomerAssetsPage />} />
         <Route path="billing" element={<CustomerBillingPage />} />
+        <Route path="job-cards" element={<CustomerJobCardsPage />} />
         <Route path="profile" element={<CustomerProfilePage />} />
       </Route></Route>
     </Route>

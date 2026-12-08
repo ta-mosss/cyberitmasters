@@ -111,7 +111,6 @@ export const STAFF_ROLES = new Set([
   'finance',
   'engineer',
   'support_agent',
-  'sales',
 ]);
 
 export const MANAGEMENT_ROLES = new Set([
@@ -120,5 +119,4 @@ export const MANAGEMENT_ROLES = new Set([
   'service_manager',
   'dispatcher',
   'finance',
-  'sales',
 ]);

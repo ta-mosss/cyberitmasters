@@ -219,3 +219,19 @@ export function ticketProgress(status) {
 export function isOpen(status) {
   return !['resolved', 'closed'].includes(status);
 }
+
+
+export function subscribeToCustomerJobCards(uid, onChange, onError) {
+  const jobQuery = query(collection(db, 'jobs'), where('customerId', '==', uid), limit(200));
+  return onSnapshot(jobQuery, (snapshot) => {
+    const rows = snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }));
+    rows.sort((a, b) => String(b.completionDate || b.updatedAt?.seconds || '').localeCompare(String(a.completionDate || a.updatedAt?.seconds || '')));
+    onChange(rows);
+  }, onError);
+}
+
+
+export function subscribeToCustomerAssets(uid, onChange, onError) {
+  const assetQuery = query(collection(db, 'assets'), where('customerId', '==', uid), limit(200));
+  return onSnapshot(assetQuery, (snapshot) => onChange(snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() }))), onError);
+}

@@ -12,7 +12,8 @@
     "phase3:check": "node scripts/phase3-check.mjs && node scripts/engineer-check.mjs && node scripts/management-check.mjs",
     "engineer:check": "node scripts/engineer-check.mjs",
     "management:check": "node scripts/management-check.mjs",
-    "rules:test": "node --test tests/security/firestore.rules.test.mjs"
+    "rules:test": "node --test tests/security/firestore.rules.test.mjs",
+    "upgrade:check": "node scripts/phase3-check.mjs && node scripts/engineer-check.mjs && node scripts/management-check.mjs && node scripts/jobcard-check.mjs"
   },
   "dependencies": {
     "@aws-sdk/client-s3": "3.1164.0",

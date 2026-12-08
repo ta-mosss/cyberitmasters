@@ -22,7 +22,7 @@ service cloud.firestore {
     function isStaff() {
       return activeUser() && userRole() in [
         'super_admin','operations_manager','service_manager','dispatcher',
-        'finance','engineer','support_agent','sales'
+        'finance','engineer','support_agent'
       ];
     }
     function isManager() {
@@ -39,7 +39,6 @@ service cloud.firestore {
     function isFinance() {
       return activeUser() && userRole() == 'finance';
     }
-    function isSales() { return activeUser() && userRole() == 'sales'; }
     function isSuperAdmin() {
       return activeUser() && userRole() == 'super_admin';
     }
@@ -101,7 +100,7 @@ service cloud.firestore {
         || (isStaff() && userRole() == 'engineer' && assignedToTicket(resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'status','engineerStatus','engineerId','engineerName','notes','attachments',
-              'timeSpentMinutes','workLastStoppedAt','workStartedAt','updatedAt'
+              'timeSpentMinutes','workLastStoppedAt','workStartedAt','resolvedAt','engineerDiagnosis','workPerformed','recommendations','outstandingIssues','parts','updatedAt'
             ])
             && (!('engineerId' in request.resource.data.diff(resource.data).affectedKeys())
                 || request.resource.data.engineerId == request.auth.uid)
@@ -127,9 +126,6 @@ service cloud.firestore {
             && (request.resource.data.status == resource.data.status
                 || (canonicalTicketStatus(request.resource.data.status) && request.resource.data.status != 'closed'))
             && (!('closedAt' in request.resource.data.diff(resource.data).affectedKeys()) || resource.data.status == 'closed')
-            && request.resource.data.updatedAt == request.time)
-        || (isSales()
-            && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['notes','updatedAt'])
             && request.resource.data.updatedAt == request.time)
         || (ownsTicket(resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -190,7 +186,7 @@ service cloud.firestore {
     }
 
     match /jobs/{id} {
-      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || assignedToTicket(resource.data)));
+      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid || assignedToTicket(resource.data))) || (signedIn() && resource.data.customerId == request.auth.uid);
       allow create: if isManager();
       allow update: if isManager() || (
         isEngineer() && userRole() == 'engineer' && assignedToTicket(resource.data)
@@ -201,13 +197,22 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
       );
       allow delete: if isSuperAdmin();
+      match /revisions/{revisionId} {
+        allow read: if isManager();
+        allow create: if isManager();
+        allow update, delete: if false;
+      }
+      match /privateActions/{actionId} {
+        allow read: if isManager() || isFinance() || (isStaff() && userRole() == 'engineer' && get(/databases/$(database)/documents/jobs/$(id)).data.assignedEngineerId == request.auth.uid);
+        allow write: if false;
+      }
     }
 
     match /assets/{id} {
-      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid));
+      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid)) || (signedIn() && resource.data.customerId == request.auth.uid);
       allow create: if isManager();
       allow update: if isManager() || (isEngineer() && resource.data.assignedEngineerId == request.auth.uid);
-      allow delete: if isSuperAdmin();
+      allow delete: if isManager();
     }
 
     match /quotes/{id} {
@@ -226,10 +231,10 @@ service cloud.firestore {
       allow read: if isManager() || isFinance();
       // Management mutations are client-initiated, so the audit entry is
       // allowed only in the same manager session and only for ticket/job edits.
-      allow create: if (isManager() || isSales())
+      allow create: if isManager()
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.actorRole == userRole()
-        && request.resource.data.action in ['ticket.updated','job.updated','ticket.note_added']
+        && request.resource.data.action in ['ticket.updated','job.updated','asset.created','asset.updated','asset.deleted']
         && request.resource.data.createdAt == request.time;
       allow update, delete: if false;
     }

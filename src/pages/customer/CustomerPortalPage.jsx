@@ -2,7 +2,7 @@ import { useEffect, useMemo, useState } from 'react';
 import { Link, NavLink, Outlet, useNavigate, useLocation } from 'react-router-dom';
 import { useAuth } from '../../hooks/useAuth';
 import {
-  getCustomerProfile, saveCustomerProfile, subscribeToCustomerTickets,
+  getCustomerProfile, saveCustomerProfile, subscribeToCustomerTickets, subscribeToCustomerJobCards, subscribeToCustomerAssets,
 } from '../../services/tickets/customer';
 
 export default function CustomerPortalPage() {
@@ -11,6 +11,8 @@ export default function CustomerPortalPage() {
   const location = useLocation();
   const [profile, setProfile] = useState(null);
   const [tickets, setTickets] = useState([]);
+  const [jobCards, setJobCards] = useState([]);
+  const [assets, setAssets] = useState([]);
   const [loadError, setLoadError] = useState('');
   const [loading, setLoading] = useState(true);
 
@@ -41,9 +43,13 @@ export default function CustomerPortalPage() {
       setLoadError('Unable to load your tickets. Please refresh and try again.');
     });
 
+    const unsubscribeJobs = subscribeToCustomerJobCards(auth.user.uid, setJobCards, (error) => { console.error(error); });
+    const unsubscribeAssets = subscribeToCustomerAssets(auth.user.uid, setAssets, (error) => { console.error(error); });
     return () => {
       mounted = false;
       unsubscribe();
+      unsubscribeJobs();
+      unsubscribeAssets();
     };
   }, [auth?.user?.uid, auth?.user?.displayName, auth?.user?.email]);
 
@@ -91,6 +97,7 @@ export default function CustomerPortalPage() {
             <NavLink to="/customer/tickets">My Tickets</NavLink>
             <NavLink to="/customer/request">New Request</NavLink>
             <NavLink to="/customer/assets">Assets</NavLink>
+            <NavLink to="/customer/job-cards">Job Cards & History</NavLink>
             <NavLink to="/customer/billing">Quotes & Invoices</NavLink>
             <NavLink to="/customer/profile">My Profile</NavLink>
           </nav>
@@ -124,7 +131,9 @@ export default function CustomerPortalPage() {
             </section>
           )}
 
-          <Outlet context={{ profile, setProfile, saveProfile, tickets, stats }} />
+          <Outlet context={{ profile, setProfile, saveProfile, tickets, stats, jobCards, assets }} />
+          {isDashboard && <section className="customer-stat-grid" aria-label="Service history"><article className="customer-stat-card"><strong>{jobCards.length}</strong><span>Completed job cards</span></article></section>}
+          {isDashboard && jobCards.length > 0 && <section className="customer-detail-card" style={{ marginTop: 18 }}><h2>Service history & job cards</h2><div className="customer-file-list">{jobCards.map((job) => <article key={job.id}><strong>{job.jobNumber || job.id}</strong><span>{job.ticketRef || 'Service'} · {job.ticketInformation?.issueTitle || 'Completed work'}</span><small>{job.completionDate ? new Date(job.completionDate).toLocaleDateString('en-ZA') : 'Date unavailable'}</small></article>)}</div></section>}
         </main>
       </div>
     </div>

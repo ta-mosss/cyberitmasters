@@ -1,6 +1,7 @@
 import {
   collection,
   doc,
+  getDoc,
   getDocs,
   limit,
   onSnapshot,
@@ -34,7 +35,7 @@ export const ENGINEER_STATUS_META = {
   'awaiting-customer': { label: 'Awaiting Customer', tone: 'purple' },
   'awaiting-parts': { label: 'Awaiting Parts', tone: 'purple' },
   'awaiting-authorisation': { label: 'Awaiting Authorisation', tone: 'purple' },
-  resolved: { label: 'Resolved', tone: 'slate' },
+  resolved: { label: 'Completed / Resolved', tone: 'slate' },
   'awaiting-signoff': { label: 'Awaiting Sign-Off', tone: 'orange' },
   closed: { label: 'Closed', tone: 'slate' },
 };
@@ -85,23 +86,32 @@ export function subscribeToEngineerTickets(uid, engineerName, onChange, onError)
 
 export async function updateEngineerTicket(ticketId, changes) {
   assertFirebase();
+  const before = await getDoc(doc(db, 'tickets', ticketId));
+  const wasCompleted = before.exists() && ['resolved', 'awaiting-signoff', 'closed'].includes(before.data().status);
   await updateDoc(doc(db, 'tickets', ticketId), {
     ...changes,
+    ...(changes.status === 'resolved' ? { resolvedAt: new Date().toISOString() } : {}),
     updatedAt: serverTimestamp(),
   });
+  if (changes.status === 'resolved' || wasCompleted) {
+    await generateTicketJobCard(ticketId).catch((error) => {
+      console.error('[job-card] automatic generation failed:', error);
+      throw new Error(`Ticket updated, but job-card generation failed: ${error.message}`);
+    });
+  }
 }
 
-export async function appendEngineerNote(ticket, { text, engineerId, engineerName, clientVisible = false }) {
+export async function appendEngineerNote(ticket, { text, engineerId, engineerName, visibility = 'internal' }) {
   assertFirebase();
   const nextNote = {
     id: crypto.randomUUID(),
     txt: text.trim(),
     author: engineerName,
     authorId: engineerId,
-    authorRole: 'engineer',
-    source: 'engineer',
-    type: clientVisible ? 'client-visible' : 'internal-only',
     at: new Date().toISOString(),
+    source: 'engineer',
+    visibility,
+    type: visibility === 'internal' ? 'internal-only' : 'customer-visible',
   };
   const notes = [...(Array.isArray(ticket.notes) ? ticket.notes : []), nextNote];
   await updateEngineerTicket(ticket.id, { notes });
@@ -130,6 +140,7 @@ export async function addEngineerTimeEntry(ticket, { engineerId, engineerName, s
     updatedAt: serverTimestamp(),
   });
   await batch.commit();
+  if (['resolved', 'awaiting-signoff', 'closed'].includes(ticket.status)) await generateTicketJobCard(ticket.id);
   return nextTotal;
 }
 
@@ -169,6 +180,22 @@ export async function uploadEngineerFiles(ticket, files, { engineerId, engineerN
   return attachments;
 }
 
+
+export async function generateTicketJobCard(ticketId, details = {}) {
+  assertFirebase();
+  const current = auth?.currentUser;
+  if (!current) throw new Error('Your session has expired. Please sign in again.');
+  const token = await current.getIdToken();
+  const response = await fetch('/.netlify/functions/generate-job-card', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ ticketId, ...details }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.success) throw new Error(result.error || 'Could not generate the job card.');
+  return result;
+}
+
 export async function createCustomerSignoffLink(ticketId, signoffFunctionUrl) {
   assertFirebase();
   const current = auth?.currentUser;
@@ -190,3 +217,12 @@ export async function createCustomerSignoffLink(ticketId, signoffFunctionUrl) {
   return result;
 }
 
+
+
+export async function getEngineerJobCard(ticketId) {
+  assertFirebase();
+  const snapshot = await getDoc(doc(db, 'jobs', `jobcard_${ticketId}`));
+  if (!snapshot.exists()) return null;
+  const actions = await getDocs(collection(db, 'jobs', snapshot.id, 'privateActions'));
+  return { id: snapshot.id, ...snapshot.data(), activityLog: actions.docs.map((entry) => ({ id: entry.id, ...entry.data() })) };
+}

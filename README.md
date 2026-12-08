@@ -60,3 +60,25 @@ The existing HTML portals under `public/` remain available during the migration 
 ## Deployment target
 
 The React/Vite frontend is configured for GitHub Pages. The legacy standalone HTML portals are archived under `legacy-portals/` and are not copied into `dist/`.
+
+## Service operations upgrade — Job Cards, Customer 360, CMDB
+
+The service-operations upgrade adds:
+
+- Idempotent job-card generation from an engineer-completed/resolved ticket. The record is keyed to its source ticket and receives a `JC-YYYY-NNNN` reference from a shared yearly sequence.
+- Revision snapshots and a private activity subcollection for engineer, sales/service-desk and management ticket notes/timeline events. Customer-visible notes are explicitly marked; unmarked/internal notes are not copied into the customer-facing job-card summary.
+- Job-card access from the Engineer work detail, Management Job Cards register and Customer Portal `/customer/job-cards` page. The management register supports print-to-PDF and email/WhatsApp sharing actions.
+- Optional customer notifications for engineer and management ticket actions. The master notification switch defaults off; email and WhatsApp are independently selectable. WhatsApp currently prepares a `wa.me` message for staff confirmation; automated WhatsApp delivery requires a configured WhatsApp Business API provider.
+- Super Admin customer account onboarding/editing/deletion through `/.netlify/functions/customer-admin`, plus staff-account deletion through the existing `admin-users` function.
+- Asset/CMDB create, edit and delete with warranty provider/start/expiry fields and audit events.
+- Daily warranty reminder function at 09:00 SAST, sending email reminders at 30, 7 and 1 day before expiry and on expiry day. It requires `RESEND_API_KEY` and `TICKETS_FROM_EMAIL`.
+
+### Deployment notes
+
+Deploy the updated Firestore rules and Netlify Functions together with the frontend. The new server functions require the same `FIREBASE_SERVICE_ACCOUNT`, `FIREBASE_PROJECT_ID`, `FIREBASE_STORAGE_BUCKET`, and `ALLOWED_ORIGINS` configuration already used by the existing functions. Warranty reminders additionally require the Resend environment variables above. Verify the Netlify Scheduled Functions feature is enabled for the site.
+
+### Behaviour notes
+
+- The application represents engineer completion through its existing `resolved` ticket status. That transition now creates/upserts the job card; customer sign-off later appends a new revision with the sign-off record.
+- Print-to-PDF uses the browser print dialog so staff/customers can choose “Save as PDF”.
+- No automated WhatsApp provider credentials were present in the supplied project; WhatsApp sharing therefore opens a pre-filled `wa.me` communication rather than sending silently in the background.

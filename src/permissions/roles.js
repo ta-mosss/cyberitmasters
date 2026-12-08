@@ -6,13 +6,12 @@ export const ROLE_LABELS = {
   finance: 'Finance',
   engineer: 'Engineer',
   support_agent: 'Support Agent',
-  sales: 'Sales',
   customer: 'Customer'
 };
 
 export const PORTAL_ROLES = {
   admin: ['super_admin'],
-  management: ['super_admin', 'operations_manager', 'service_manager', 'dispatcher', 'finance', 'sales'],
+  management: ['super_admin', 'operations_manager', 'service_manager', 'dispatcher', 'finance'],
   engineer: ['super_admin', 'operations_manager', 'service_manager', 'engineer'],
   support: ['super_admin', 'operations_manager', 'service_manager', 'support_agent'],
   customer: ['customer']

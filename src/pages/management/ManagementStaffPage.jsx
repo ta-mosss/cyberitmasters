@@ -1,7 +1,7 @@
 import { useEffect, useState } from 'react';
 import { useOutletContext } from 'react-router-dom';
 import { Badge, Card, Empty, Field, Modal, Toolbar } from './ManagementShared';
-import { teamAdminRequest } from '../../services/management/operations';
+import { teamAdminRequest, deleteStaffAccount } from '../../services/management/operations';
 import { ROLE_LABELS } from '../../permissions/roles';
 
 // The CIMOP Worker only recognises these 5 roles (see TEAM_ROLES in the worker
@@ -109,6 +109,12 @@ function StaffModal({ person, onClose, onSaved }) {
     try { await teamAdminRequest('status', { uid: person.uid, status: person.disabled ? 'active' : 'disabled' }); onSaved(); }
     catch (err) { setMessage(err.message); setSaving(false); }
   };
+  const deleteAccount = async () => {
+    if (!window.confirm(`Permanently delete ${person.displayName || person.email}? This removes their sign-in account and linked staff profiles.`)) return;
+    setSaving(true); setMessage('');
+    try { await deleteStaffAccount(person.uid); onSaved(); }
+    catch (err) { setMessage(err.message); setSaving(false); }
+  };
   const sendReset = async () => {
     setSaving(true); setMessage('');
     try { const result = await teamAdminRequest('resetPassword', { uid: person.uid }); setMessage(`Reset link generated - copy and send it to ${result.email}: ${result.passwordResetLink}`); }
@@ -130,6 +136,7 @@ function StaffModal({ person, onClose, onSaved }) {
         <button type="button" className="management-btn management-btn-primary" disabled={saving} onClick={save}>{saving ? 'Saving…' : 'Save & apply'}</button>
         <button type="button" className="management-btn management-btn-ghost" disabled={saving} onClick={toggleStatus}>{person.disabled ? 'Reactivate' : 'Deactivate'}</button>
         <button type="button" className="management-btn management-btn-ghost" disabled={saving} onClick={sendReset}>Send password reset link</button>
+        <button type="button" className="management-btn management-btn-ghost" disabled={saving} onClick={deleteAccount}>Delete account</button>
         <button type="button" className="management-btn management-btn-ghost" onClick={onClose}>Close</button>
       </div>
     </Modal>

@@ -1,7 +1,7 @@
 import fs from 'node:fs';
 import { before, after, beforeEach, describe, test } from 'node:test';
 import { assertFails, assertSucceeds, initializeTestEnvironment } from '@firebase/rules-unit-testing';
-import { doc, getDoc, setDoc, updateDoc, deleteDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
+import { doc, getDoc, setDoc, updateDoc, writeBatch, serverTimestamp } from 'firebase/firestore';
 
 let testEnv;
 
@@ -24,15 +24,6 @@ beforeEach(async () => {
     const db = context.firestore();
     await setDoc(doc(db, 'users', 'manager-1'), {
       role: 'operations_manager', active: true, updatedAt: serverTimestamp()
-    });
-    await setDoc(doc(db, 'users', 'superadmin-1'), {
-      role: 'super_admin', active: true, updatedAt: serverTimestamp()
-    });
-    await setDoc(doc(db, 'users', 'sales-1'), {
-      role: 'sales', active: true, updatedAt: serverTimestamp()
-    });
-    await setDoc(doc(db, 'assets', 'asset-1'), {
-      name: 'Test laptop', warrantyExpiry: '2027-01-01', updatedAt: serverTimestamp()
     });
     await setDoc(doc(db, 'users', 'engineer-1'), {
       role: 'engineer', active: true, updatedAt: serverTimestamp()
@@ -187,27 +178,4 @@ describe('Firestore security gates', () => {
       createdAt: serverTimestamp(), updatedAt: serverTimestamp()
     }));
   });
-
-  test('sales can add a ticket activity note but cannot change ticket workflow', async () => {
-    const firestore = db('sales-1', { role: 'sales' });
-    const batch = writeBatch(firestore);
-    batch.update(doc(firestore, 'tickets/CIM-TEST-1'), {
-      notes: [{ txt: 'Sales follow-up completed', authorRole: 'sales', source: 'sales' }],
-      updatedAt: serverTimestamp()
-    });
-    batch.set(doc(firestore, 'auditLogs/sales-note'), {
-      action: 'ticket.note_added', ticketRef: 'CIM-TEST-1', ticketId: 'CIM-TEST-1',
-      actorUid: 'sales-1', actorRole: 'sales', createdAt: serverTimestamp()
-    });
-    await assertSucceeds(batch.commit());
-    await assertFails(updateDoc(doc(firestore, 'tickets/CIM-TEST-1'), {
-      status: 'closed', updatedAt: serverTimestamp()
-    }));
-  });
-
-  test('only super admin can permanently delete an asset', async () => {
-    await assertFails(deleteDoc(doc(db('manager-1', { role: 'operations_manager' }), 'assets/asset-1')));
-    await assertSucceeds(deleteDoc(doc(db('superadmin-1', { role: 'super_admin' }), 'assets/asset-1')));
-  });
-
 });

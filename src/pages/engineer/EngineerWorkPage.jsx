@@ -10,7 +10,9 @@ import {
   createCustomerSignoffLink,
   updateEngineerTicket,
   uploadEngineerFiles,
+  getEngineerJobCard,
 } from '../../services/tickets/engineer';
+import { sendTicketEmail } from '../../services/management/operations';
 
 const FUNCTION_URL = import.meta.env.VITE_SIGNOFF_FUNCTION_URL || '/.netlify/functions/authorise';
 
@@ -21,10 +23,15 @@ export default function EngineerWorkPage() {
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState('active');
   const [note, setNote] = useState('');
-  const [noteClientVisible, setNoteClientVisible] = useState(false);
+  const [completion, setCompletion] = useState({ diagnosis: '', workPerformed: '', recommendations: '', outstandingIssues: '', partsUsed: '' });
+  const [noteVisibility, setNoteVisibility] = useState('internal');
+  const [notifyEnabled, setNotifyEnabled] = useState(false);
+  const [notifyEmail, setNotifyEmail] = useState(false);
+  const [notifyWhatsApp, setNotifyWhatsApp] = useState(false);
   const [working, setWorking] = useState(null);
   const [busy, setBusy] = useState('');
   const [toast, setToast] = useState('');
+  const [jobCardView, setJobCardView] = useState(null);
 
   useEffect(() => {
     const requested = location.state?.selectedTicketId;
@@ -63,7 +70,15 @@ export default function EngineerWorkPage() {
     setBusy('status');
     try {
       const changes = { status: nextStatus, engineerStatus: nextStatus, engineerId, engineerName };
+      if (nextStatus === 'resolved') Object.assign(changes, {
+        engineerDiagnosis: completion.diagnosis || selected.engineerDiagnosis || '',
+        workPerformed: completion.workPerformed || selected.workPerformed || '',
+        recommendations: completion.recommendations || selected.recommendations || '',
+        outstandingIssues: completion.outstandingIssues || selected.outstandingIssues || '',
+        parts: completion.partsUsed ? completion.partsUsed.split('\n').map((name) => name.trim()).filter(Boolean) : (selected.parts || []),
+      });
       await updateEngineerTicket(selected.id, changes);
+      if (notifyEnabled) await sendCustomerUpdate(selected, `Your service ticket ${selected.ref || selected.id} is now ${nextStatus}.`, `Ticket update: ${selected.ref || selected.id}`, { email: notifyEmail, whatsapp: notifyWhatsApp });
       mergeTicket(selected.id, changes);
       flash(`Status changed to ${ENGINEER_STATUS_META[nextStatus]?.label || nextStatus}.`);
     } catch (error) {
@@ -77,9 +92,10 @@ export default function EngineerWorkPage() {
     if (!selected || !note.trim()) return;
     setBusy('note');
     try {
-      const nextNote = await appendEngineerNote(selected, { text: note, engineerId, engineerName, clientVisible: noteClientVisible });
+      const nextNote = await appendEngineerNote(selected, { text: note, engineerId, engineerName, visibility: noteVisibility });
+      if (notifyEnabled && noteVisibility === 'customer') await sendCustomerUpdate(selected, note, `Service update: ${selected.ref || selected.id}`, { email: notifyEmail, whatsapp: notifyWhatsApp });
       mergeTicket(selected.id, { notes: [...(selected.notes || []), nextNote] });
-      setNote(''); setNoteClientVisible(false);
+      setNote('');
       flash('Engineer note added.');
     } catch (error) {
       flash(error.message || 'Unable to add note.');
@@ -209,23 +225,51 @@ export default function EngineerWorkPage() {
                 <DetailSection title="Customer"><div className="engineer-detail-grid-2"><Info label="Name" value={selected.clientName || selected.name} /><Info label="Company" value={selected.company} /><Info label="Phone" value={selected.phone} /><Info label="Email" value={selected.email} /></div></DetailSection>
                 <DetailSection title="Service Request"><Info label="Category" value={selected.serviceCategoryLabel || selected.serviceCategory} /><Info label="Request" value={selected.serviceSubCategoryLabel || selected.serviceSubCategory || selected.issueTitle} /><p className="engineer-description">{selected.problemDescription || selected.issueDetail || 'No description provided.'}</p></DetailSection>
                 <DetailSection title="Site / Device"><Info label="Address" value={selected.address || 'Remote / address not supplied'} /><Info label="Device" value={[selected.deviceType, selected.manufacturer, selected.modelNumber || selected.model, selected.serialNumber].filter(Boolean).join(' · ')} /></DetailSection>
-                <DetailSection title="Status"><div className="engineer-inline-actions"><select className="engineer-input" value={selected.status || 'assigned'} disabled={busy === 'status'} onChange={(event) => changeStatus(event.target.value)}>{(ENGINEER_SETTABLE_STATUSES.includes(selected.status) || !selected.status ? ENGINEER_SETTABLE_STATUSES : [selected.status, ...ENGINEER_SETTABLE_STATUSES]).map((status) => <option key={status} value={status}>{ENGINEER_STATUS_META[status]?.label || status}</option>)}</select><span className={statusTone(selected.status)}>{ENGINEER_STATUS_META[selected.status]?.label || selected.status}</span></div></DetailSection>
+                <DetailSection title="Status"><NotificationOptions enabled={notifyEnabled} setEnabled={setNotifyEnabled} email={notifyEmail} setEmail={setNotifyEmail} whatsapp={notifyWhatsApp} setWhatsapp={setNotifyWhatsApp} /><div className="engineer-inline-actions"><select className="engineer-input" value={selected.status || 'assigned'} disabled={busy === 'status'} onChange={(event) => changeStatus(event.target.value)}>{(ENGINEER_SETTABLE_STATUSES.includes(selected.status) || !selected.status ? ENGINEER_SETTABLE_STATUSES : [selected.status, ...ENGINEER_SETTABLE_STATUSES]).map((status) => <option key={status} value={status}>{ENGINEER_STATUS_META[status]?.label || status}</option>)}</select><span className={statusTone(selected.status)}>{ENGINEER_STATUS_META[selected.status]?.label || selected.status}</span></div></DetailSection>
                 <DetailSection title="Work Timer"><div className="engineer-inline-actions">{!working ? <button className="engineer-btn engineer-btn-good" disabled={Boolean(busy)} onClick={startTimer}>▶ Start work</button> : <button className="engineer-btn engineer-btn-warn" disabled={busy === 'timer'} onClick={stopTimer}>■ Stop & log time</button>}<span className="engineer-helper">Logged: {Number(selected.timeSpentMinutes || 0)} min</span></div></DetailSection>
-                <DetailSection title="Engineer Notes"><textarea className="engineer-textarea" rows="4" placeholder="Document diagnosis, actions, parts and customer communication…" value={note} onChange={(event) => setNote(event.target.value)} /><label className="engineer-note-visibility"><input type="checkbox" checked={noteClientVisible} onChange={(event) => setNoteClientVisible(event.target.checked)} /> Include this action in the customer-facing job card and portal timeline</label><button className="engineer-btn engineer-btn-primary" disabled={busy === 'note'} onClick={addNote}>{busy === 'note' ? 'Saving…' : 'Add note'}</button><div className="engineer-timeline">{(selected.notes || []).filter((entry) => entry?.type !== 'internal-only').slice().reverse().slice(0, 8).map((entry, index) => <article key={entry.id || index}><strong>{entry.author || entry.engineer || 'Engineer'}</strong><p>{entry.txt || entry.text || ''}</p><small>{formatDate(entry.at)}</small></article>)}</div></DetailSection>
+                <DetailSection title="Engineer Notes"><textarea className="engineer-textarea" rows="4" placeholder="Document diagnosis, actions, parts and customer communication…" value={note} onChange={(event) => setNote(event.target.value)} /><div className="engineer-inline-actions"><label className="engineer-helper"><input type="radio" checked={noteVisibility === 'internal'} onChange={() => setNoteVisibility('internal')} /> Internal note</label><label className="engineer-helper"><input type="radio" checked={noteVisibility === 'customer'} onChange={() => setNoteVisibility('customer')} /> Customer-visible update</label></div>
+                  <NotificationOptions enabled={notifyEnabled} setEnabled={setNotifyEnabled} email={notifyEmail} setEmail={setNotifyEmail} whatsapp={notifyWhatsApp} setWhatsapp={setNotifyWhatsApp} />
+                  <button className="engineer-btn engineer-btn-primary" disabled={busy === 'note'} onClick={addNote}>{busy === 'note' ? 'Saving…' : 'Add note'}</button><div className="engineer-timeline">{(selected.notes || []).filter((entry) => entry?.type !== 'internal-only').slice().reverse().slice(0, 8).map((entry, index) => <article key={entry.id || index}><strong>{entry.author || entry.engineer || 'Engineer'}</strong><p>{entry.txt || entry.text || ''}</p><small>{formatDate(entry.at)}</small></article>)}</div></DetailSection>
                 <DetailSection title="Photos & Files"><label className="engineer-upload"><input type="file" multiple accept="image/*,.pdf,.doc,.docx,.xlsx,.csv" onChange={upload} /><span>{busy === 'upload' ? 'Uploading…' : '＋ Add photos / documents'}</span><small>Maximum 6 files, 5 MB each.</small></label><div className="engineer-file-list">{(selected.attachments || []).slice().reverse().map((file, index) => <a key={`${file.path || file.url}-${index}`} href={file.url} target="_blank" rel="noreferrer">{file.name || 'Attachment'} ↗</a>)}</div></DetailSection>
                 <DetailSection title="Customer Communication"><div className="engineer-inline-actions">{customerPhone && <a className="engineer-btn engineer-btn-secondary" href={`https://wa.me/${customerPhone}`} target="_blank" rel="noreferrer">WhatsApp</a>}{selected.email && <a className="engineer-btn engineer-btn-secondary" href={`mailto:${selected.email}`}>Email</a>}</div></DetailSection>
-                <DetailSection title="Completion"><div className="engineer-completion-box"><p>Resolve the work first, then generate a secure, expiring customer sign-off link. The customer closes the service record through the server-authorised sign-off flow.</p><div className="engineer-inline-actions"><button className="engineer-btn engineer-btn-good" disabled={busy === 'status'} onClick={() => changeStatus('resolved')}>✓ Mark resolved</button><button className="engineer-btn engineer-btn-primary" disabled={busy === 'signoff'} onClick={requestSignoff}>{busy === 'signoff' ? 'Creating…' : 'Request secure sign-off'}</button></div></div></DetailSection>
+                {selected.jobCardNumber && <DetailSection title="Generated job card"><div className="engineer-inline-actions"><strong>{selected.jobCardNumber}</strong><button className="engineer-btn engineer-btn-secondary" onClick={async () => { try { setJobCardView(await getEngineerJobCard(selected.id)); } catch (error) { flash(error.message || 'Unable to open job card.'); } }}>Open job card</button></div></DetailSection>}
+                <DetailSection title="Completion"><div className="engineer-completion-box"><p>Record the final diagnosis and work summary. Marking the ticket resolved automatically generates or updates its unique job card.</p>
+                  <label className="engineer-helper">Diagnosis<textarea className="engineer-textarea" rows="2" value={completion.diagnosis || selected.engineerDiagnosis || ''} onChange={(e) => setCompletion((v) => ({ ...v, diagnosis: e.target.value }))} /></label>
+                  <label className="engineer-helper">Work performed<textarea className="engineer-textarea" rows="3" value={completion.workPerformed || selected.workPerformed || ''} onChange={(e) => setCompletion((v) => ({ ...v, workPerformed: e.target.value }))} /></label>
+                  <label className="engineer-helper">Parts used (one item per line)<textarea className="engineer-textarea" rows="2" value={completion.partsUsed || (selected.parts || []).map((part) => typeof part === 'string' ? part : part.name || '').join('\n')} onChange={(e) => setCompletion((v) => ({ ...v, partsUsed: e.target.value }))} /></label>
+                  <label className="engineer-helper">Recommendations<textarea className="engineer-textarea" rows="2" value={completion.recommendations || selected.recommendations || ''} onChange={(e) => setCompletion((v) => ({ ...v, recommendations: e.target.value }))} /></label>
+                  <label className="engineer-helper">Outstanding issues<textarea className="engineer-textarea" rows="2" value={completion.outstandingIssues || selected.outstandingIssues || ''} onChange={(e) => setCompletion((v) => ({ ...v, outstandingIssues: e.target.value }))} /></label>
+                  <div className="engineer-inline-actions"><button className="engineer-btn engineer-btn-good" disabled={busy === 'status'} onClick={() => changeStatus('resolved')}>✓ Mark work completed</button><button className="engineer-btn engineer-btn-primary" disabled={busy === 'signoff'} onClick={requestSignoff}>{busy === 'signoff' ? 'Creating…' : 'Request secure sign-off'}</button></div></div></DetailSection>
               </div>
             </>
           )}
         </section>
       </div>
 
+      {jobCardView && <div className="engineer-modal-backdrop" role="presentation" onClick={() => setJobCardView(null)}><section className="engineer-card" role="dialog" aria-modal="true" aria-label="Job card" onClick={(e) => e.stopPropagation()}><div className="engineer-card-head"><strong>{jobCardView.jobNumber}</strong><button className="engineer-btn engineer-btn-secondary" onClick={() => setJobCardView(null)}>Close</button></div><div className="engineer-card-body"><Info label="Customer" value={jobCardView.customerName} /><Info label="Ticket" value={jobCardView.ticketRef} /><Info label="Diagnosis" value={jobCardView.diagnosis} /><Info label="Work performed" value={jobCardView.workPerformed} /><Info label="Recommendations" value={jobCardView.recommendations} /><Info label="Outstanding issues" value={jobCardView.outstandingIssues} /><button className="engineer-btn engineer-btn-secondary" onClick={() => window.print()}>Print / Save PDF</button></div></section></div>}
       {toast && <div className="engineer-toast" role="status">{toast}</div>}
     </>
   );
 }
 
+async function sendCustomerUpdate(ticket, message, subject, channels) {
+  if (channels.email && ticket.email) {
+    await sendTicketEmail({ ticketId: ticket.id, to: ticket.email, subject, body: `<p>${String(message).replace(/[&<>]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;'}[c]))}</p><p>— Cyber I.T Masters</p>` });
+  }
+  if (channels.whatsapp && ticket.phone) {
+    const phone = String(ticket.phone).replace(/\D/g, '');
+    window.open(`https://wa.me/${phone}?text=${encodeURIComponent(message)}`, '_blank', 'noopener,noreferrer');
+  }
+}
+function NotificationOptions({ enabled, setEnabled, email, setEmail, whatsapp, setWhatsapp }) {
+  return <div className="engineer-section" style={{ padding: '10px 0' }}>
+    <label className="engineer-helper"><input type="checkbox" checked={enabled} onChange={(e) => setEnabled(e.target.checked)} /> Notify customer about this action</label>
+    {enabled && <div className="engineer-inline-actions">
+      <label className="engineer-helper"><input type="checkbox" checked={email} onChange={(e) => setEmail(e.target.checked)} /> Email notification</label>
+      <label className="engineer-helper"><input type="checkbox" checked={whatsapp} onChange={(e) => setWhatsapp(e.target.checked)} /> WhatsApp notification</label>
+    </div>}
+  </div>;
+}
 function DetailSection({ title, children }) { return <section className="engineer-section"><div className="engineer-section-title">{title}</div>{children}</section>; }
 function Info({ label, value }) { return <div className="engineer-info"><span>{label}</span><strong>{value || '—'}</strong></div>; }
 function formatDate(value) {

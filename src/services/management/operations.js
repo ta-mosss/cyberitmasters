@@ -1,12 +1,16 @@
 import {
   addDoc,
   collection,
+  getDocs,
   doc,
   limit,
   onSnapshot,
   orderBy,
   query,
+  runTransaction,
   serverTimestamp,
+  updateDoc,
+  deleteDoc,
   writeBatch,
 } from 'firebase/firestore';
 import { auth, db, assertFirebase } from '../firebase/app';
@@ -39,7 +43,7 @@ export const MANAGEMENT_NAV = [
 ];
 
 const STAFF_ROLES = new Set([
-  'super_admin', 'operations_manager', 'service_manager', 'dispatcher', 'finance', 'engineer', 'support_agent', 'sales',
+  'super_admin', 'operations_manager', 'service_manager', 'dispatcher', 'finance', 'engineer', 'support_agent',
 ]);
 
 export function isManagementRole(role) {
@@ -95,32 +99,22 @@ export async function updateManagementTicket(ticket, changes, actor) {
     createdAt: serverTimestamp(),
   });
   await batch.commit();
+  if (['resolved', 'awaiting-signoff', 'closed'].includes(changes.status || ticket.status)) {
+    await requestJobCardRefresh(ticket.id).catch((error) => console.error('[job-card] management refresh failed:', error));
+  }
 }
 
-
-export async function appendSalesNote(ticket, text, actor, { clientVisible = false } = {}) {
-  assertFirebase();
-  const clean = String(text || '').trim();
-  if (!clean) return null;
-  const note = {
-    id: crypto.randomUUID(), txt: clean.slice(0, 6000),
-    author: actor?.email || actor?.displayName || 'Sales',
-    authorId: actor?.uid || null, authorRole: 'sales', source: 'sales', type: clientVisible ? 'client-visible' : 'internal-only',
-    at: new Date().toISOString(),
-  };
-  const notes = [...(Array.isArray(ticket.notes) ? ticket.notes : []), note];
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'tickets', ticket.id), { notes, updatedAt: serverTimestamp() });
-  batch.set(doc(collection(db, 'auditLogs')), {
-    action: 'ticket.note_added', ticketRef: ticket.ref || ticket.ticketNumber || ticket.id,
-    ticketId: ticket.id, actor: actor?.email || actor?.uid || 'sales',
-    actorUid: actor?.uid || null, actorRole: 'sales', createdAt: serverTimestamp(),
-  });
-  await batch.commit();
-  return note;
+async function requestJobCardRefresh(ticketId) {
+  const current = auth?.currentUser;
+  if (!current) throw new Error('Your session has expired. Please sign in again.');
+  const token = await current.getIdToken();
+  const response = await fetch('/.netlify/functions/generate-job-card', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ ticketId }) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.success) throw new Error(result.error || 'Could not refresh the job card.');
+  return result;
 }
 
-export async function appendManagementNote(ticket, text, actor) {
+export async function appendManagementNote(ticket, text, actor, { source = 'management', visibility = 'internal' } = {}) {
   const clean = String(text || '').trim();
   if (!clean) return null;
   const note = {
@@ -129,8 +123,9 @@ export async function appendManagementNote(ticket, text, actor) {
     author: actor?.email || actor?.displayName || 'Management',
     authorId: actor?.uid || null,
     at: new Date().toISOString(),
-    source: 'management',
-    type: 'internal-only',
+    source,
+    visibility,
+    type: visibility === 'customer' ? 'customer-visible' : 'internal-only',
   };
   const notes = [...(Array.isArray(ticket.notes) ? ticket.notes : []), note];
   await updateManagementTicket(ticket, { notes }, actor);
@@ -139,20 +134,29 @@ export async function appendManagementNote(ticket, text, actor) {
 
 export async function updateManagementJob(job, changes, actor) {
   assertFirebase();
-  const batch = writeBatch(db);
-  batch.update(doc(db, 'jobs', job.id), { ...changes, updatedAt: serverTimestamp() });
-  batch.set(doc(collection(db, 'auditLogs')), {
-    action: 'job.updated',
-    jobNumber: job.jobNumber || job.id,
-    jobId: job.id,
-    ticketRef: job.ticketRef || null,
-    actor: actor?.email || actor?.uid || 'management',
-    actorUid: actor?.uid || null,
-    actorRole: actor?.role || null,
-    details: changes,
-    createdAt: serverTimestamp(),
+  const jobRef = doc(db, 'jobs', job.id);
+  const auditRef = doc(collection(db, 'auditLogs'));
+  let nextRevision = 1;
+  await runTransaction(db, async (transaction) => {
+    const snapshot = await transaction.get(jobRef);
+    if (!snapshot.exists()) throw new Error('Job card no longer exists.');
+    const current = snapshot.data();
+    nextRevision = Number(current.revision || 1) + 1;
+    const nextSnapshot = { ...current, ...changes, revision: nextRevision };
+    transaction.update(jobRef, { ...changes, revision: nextRevision, updatedAt: serverTimestamp() });
+    transaction.set(jobRef.collection('revisions').doc(String(nextRevision).padStart(4, '0')), {
+      revision: nextRevision, action: 'updated', changedBy: actor?.uid || null,
+      changedByName: actor?.email || 'Management', changedByRole: actor?.role || null,
+      snapshot: nextSnapshot, createdAt: serverTimestamp(),
+    });
+    transaction.set(auditRef, {
+      action: 'job.updated', jobNumber: current.jobNumber || job.id, jobId: job.id,
+      ticketRef: current.ticketRef || null, actor: actor?.email || actor?.uid || 'management',
+      actorUid: actor?.uid || null, actorRole: actor?.role || null, details: changes,
+      createdAt: serverTimestamp(),
+    });
   });
-  await batch.commit();
+  return nextRevision;
 }
 
 export async function createJobCard(payload) {
@@ -176,7 +180,7 @@ export async function createJobCard(payload) {
 // email or an internal staff address, which is what keeps this from being an
 // open mail relay. A true send-to-anyone composer would need a separate,
 // more heavily rate-limited endpoint - ask if that's actually needed.
-export async function sendTicketEmail({ ticketId, to, subject, body, attachments = [] }) {
+export async function sendTicketEmail({ ticketId, to, subject, body }) {
   assertFirebase();
   const current = auth?.currentUser;
   if (!current) throw new Error('Your session has expired. Please sign in again.');
@@ -184,7 +188,7 @@ export async function sendTicketEmail({ ticketId, to, subject, body, attachments
   const response = await fetch('/.netlify/functions/send-ticket-email', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ ticketId, to, subject, body, attachments }),
+    body: JSON.stringify({ ticketId, to, subject, body }),
   });
   const result = await response.json().catch(() => ({}));
   if (!response.ok || !result.success) throw new Error(result.error || 'Could not send email.');
@@ -221,22 +225,6 @@ export async function teamAdminRequest(action, payload = {}) {
   return result;
 }
 
-
-export async function customerAdminRequest(action, payload = {}) {
-  assertFirebase();
-  const current = auth?.currentUser;
-  if (!current) throw new Error('Your session has expired. Please sign in again.');
-  const token = await current.getIdToken(true);
-  const response = await fetch('/.netlify/functions/customer-admin', {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
-    body: JSON.stringify({ action, ...payload }),
-  });
-  const result = await response.json().catch(() => ({}));
-  if (!response.ok || !result.success) throw new Error(result.error || 'Customer administration failed.');
-  return result;
-}
-
 export async function createAuditEntry(payload) {
   assertFirebase();
   await addDoc(collection(db, 'auditLogs'), { ...payload, createdAt: serverTimestamp() });
@@ -268,4 +256,73 @@ export function displayCustomer(ticket) {
 
 export function displayEngineer(person) {
   return person?.displayName || person?.name || person?.fullName || person?.email || 'Unassigned';
+}
+
+
+export async function saveManagementAsset(asset, actor) {
+  assertFirebase();
+  const ref = asset?.id ? doc(db, 'assets', asset.id) : doc(collection(db, 'assets'));
+  const payload = {
+    name: String(asset.name || '').trim(), assetTag: String(asset.assetTag || '').trim(),
+    customerId: asset.customerId || '', customerName: asset.customerName || asset.company || '',
+    company: asset.company || asset.customerName || '', deviceType: asset.deviceType || '',
+    manufacturer: asset.manufacturer || '', model: asset.model || '', serialNumber: asset.serialNumber || '',
+    location: asset.location || '', status: asset.status || 'active',
+    warrantyProvider: asset.warrantyProvider || '', warrantyStart: asset.warrantyStart || '',
+    warrantyExpiry: asset.warrantyExpiry || '', updatedAt: serverTimestamp(),
+    updatedBy: actor?.uid || auth?.currentUser?.uid || null,
+  };
+  if (!payload.name && !payload.assetTag) throw new Error('Enter an asset name or asset tag.');
+  if (asset?.id) {
+    await updateDoc(ref, payload);
+    await addDoc(collection(db, 'auditLogs'), { action: 'asset.updated', assetId: asset.id, assetTag: payload.assetTag, actorUid: actor?.uid || null, actorRole: actor?.role || null, details: payload, createdAt: serverTimestamp() });
+  } else {
+    const created = await addDoc(collection(db, 'assets'), { ...payload, createdAt: serverTimestamp() });
+    await addDoc(collection(db, 'auditLogs'), { action: 'asset.created', assetId: created.id, assetTag: payload.assetTag, actorUid: actor?.uid || null, actorRole: actor?.role || null, details: payload, createdAt: serverTimestamp() });
+  }
+}
+
+export async function deleteManagementAsset(assetId, actor) {
+  assertFirebase();
+  await deleteDoc(doc(db, 'assets', assetId));
+  await addDoc(collection(db, 'auditLogs'), { action: 'asset.deleted', assetId, actorUid: actor?.uid || null, actorRole: actor?.role || null, createdAt: serverTimestamp() });
+}
+
+
+export async function deleteStaffAccount(uid) {
+  assertFirebase();
+  const current = auth?.currentUser;
+  if (!current) throw new Error('Your session has expired. Please sign in again.');
+  const token = await current.getIdToken(true);
+  const response = await fetch('/.netlify/functions/admin-users', { method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` }, body: JSON.stringify({ action: 'delete', uid }) });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.success) throw new Error(result.error || 'Could not delete staff account.');
+  return result;
+}
+
+export async function customerAdminRequest(action, payload = {}) {
+  assertFirebase();
+  const current = auth?.currentUser;
+  if (!current) throw new Error('Your session has expired. Please sign in again.');
+  const token = await current.getIdToken(true);
+  const response = await fetch('/.netlify/functions/customer-admin', {
+    method: 'POST', headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${token}` },
+    body: JSON.stringify({ action, ...payload }),
+  });
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok || !result.success) throw new Error(result.error || 'Customer operation failed.');
+  return result;
+}
+
+
+export async function getManagementJobActions(jobId) {
+  assertFirebase();
+  const snapshot = await getDocs(collection(db, 'jobs', jobId, 'privateActions'));
+  return snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })).sort((a, b) => String(b.recordedAt || '').localeCompare(String(a.recordedAt || '')));
+}
+
+export async function getManagementJobRevisions(jobId) {
+  assertFirebase();
+  const snapshot = await getDocs(collection(db, 'jobs', jobId, 'revisions'));
+  return snapshot.docs.map((entry) => ({ id: entry.id, ...entry.data() })).sort((a, b) => Number(b.revision || 0) - Number(a.revision || 0));
 }
