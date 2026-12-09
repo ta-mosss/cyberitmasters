@@ -12,6 +12,8 @@
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-database-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-auth-compat.js"></script>
 <script src="https://www.gstatic.com/firebasejs/9.23.0/firebase-storage-compat.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script src="jobcard.js"></script>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet"/>
 <style>
 *{box-sizing:border-box;margin:0;padding:0;}
@@ -640,7 +642,7 @@ async function fsAppendTimeline(ref,event){
 async function fsNote(ref,txt,type="note",engineer="",actor={}){
   const s=await tDoc(ref).get();
   const data=deTs(s.data()||{});
-  const notes=[...(data.notes||[]),{txt,at:ts(),type,engineer}];
+  const notes=[...(data.notes||[]),{txt,at:ts(),type,engineer,actorRole:actor.role||"",actorName:actor.name||engineer||actor.email||""}];
   await tDoc(ref).update({notes,updatedAt:sts()});
   await fsAppendTimeline(ref,{
     type:"note",
@@ -648,7 +650,24 @@ async function fsNote(ref,txt,type="note",engineer="",actor={}){
     detail:txt,
     actorUid:actor.uid||null,
     actorEmail:actor.email||null,
-    actorName:actor.name||engineer||actor.email||"Team member"
+    actorName:actor.name||engineer||actor.email||"Team member",
+    actorRole:actor.role||""
+  });
+}
+/* Job card action: stored in ticket.notes (writable by engineers, support and managers under the
+   current Firestore rules) with a department tag and a client-visibility flag. */
+async function fsAddAction(ref,{dept,txt,clientVisible},actor={}){
+  const refDoc=tDoc(ref);
+  await db.runTransaction(async tx=>{
+    const snap=await tx.get(refDoc);
+    if(!snap.exists) throw new Error("Ticket no longer exists.");
+    const data=deTs(snap.data()||{});
+    const notes=[...(data.notes||[]),{
+      txt,at:ts(),type:"action",dept,clientVisible:clientVisible!==false,
+      actorUid:actor.uid||null,actorEmail:actor.email||null,
+      actorName:actor.name||actor.email||"Team member",actorRole:actor.role||""
+    }];
+    tx.update(refDoc,{notes,updatedAt:sts()});
   });
 }
 function ts(){return new Date().toISOString();}
@@ -1117,54 +1136,6 @@ The ${CFG.bizName} Team
   const w = window.open("", "_blank", "width=900,height=700");
   if(w){ w.opener = null; w.document.write(html); w.document.close(); }
 }
-async function saveSharedJobCard(ticket, actor={}){
-  const ticketId=String(ticket.ref||ticket.ticketNumber||'').trim();
-  if(!ticketId) throw new Error('Ticket reference is missing.');
-  const jobId=`jobcard_${ticketId}`;
-  const jobRef=db.collection('jobs').doc(jobId);
-  const ticketRef=tDoc(ticketId);
-  const counterRef=db.collection('meta').doc('counters');
-  let result={jobNumber:'',revision:1,created:false};
-  await db.runTransaction(async tx=>{
-    const [jobSnap,ticketSnap]=await Promise.all([tx.get(jobRef),tx.get(ticketRef)]);
-    if(!ticketSnap.exists) throw new Error('Ticket no longer exists.');
-    const live=ticketSnap.data()||{};
-    const now=new Date().toISOString();
-    const existing=jobSnap.exists?jobSnap.data():null;
-    let jobNumber=existing?.jobNumber||'';
-    if(!existing){
-      const counterSnap=await tx.get(counterRef);
-      const year=String(new Date().getFullYear());
-      const counters=counterSnap.exists?(counterSnap.data().jobCardSequenceByYear||{}):{};
-      const next=(Number(counters[year])||0)+1;
-      jobNumber=`JC-${year}-${String(next).padStart(4,'0')}`;
-      tx.set(counterRef,{jobCardSequenceByYear:{...counters,[year]:next},updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});
-    }
-    const revision=Number(existing?.revision||0)+1;
-    const visibleNotes=[...(live.notes||[]),...(live.timeline||[])].filter(n=>n&&(n.visibility==='customer'||n.type==='customer-visible')&&n.internal!==true);
-    const record={
-      type:'job-card',ticketId,ticketRef:live.ref||ticketId,jobNumber,revision,
-      customerId:live.customerId||live.requesterUid||null,
-      customer:{customerId:live.customerId||live.requesterUid||null,name:live.clientName||live.name||live.company||'',company:live.company||'',email:live.email||'',phone:live.phone||'',address:live.address||''},
-      customerName:live.company||live.clientName||live.name||'',customerEmail:live.email||'',customerPhone:live.phone||'',
-      ticketInformation:{issueTitle:live.issueTitle||'',issueDetail:live.issueDetail||live.problemDescription||'',serviceCategory:live.serviceCategoryLabel||live.serviceCategory||'',priority:live.priority||'',status:live.status||'',device:[live.deviceType,live.manufacturer,live.modelNumber||live.model,live.serialNumber].filter(Boolean).join(' · '),siteAddress:live.address||''},
-      workOrder:live.workOrder||null,diagnosis:live.engineerDiagnosis||live.diagnosis||'',workPerformed:live.workPerformed||'',actions:visibleNotes,
-      partsUsed:Array.isArray(live.parts)?live.parts:[],timeSpentMinutes:Number(live.timeSpentMinutes||live.timeTrackedMinutes||0),attachments:Array.isArray(live.attachments)?live.attachments:[],
-      recommendations:live.recommendations||'',outstandingIssues:live.outstandingIssues||'',completionDate:live.resolvedAt||live.completedAt||now,
-      engineer:{uid:live.engineerId||live.assignedEngineerId||null,name:live.engineerName||live.assignedEngineer||actor.email||'Engineer'},
-      customerSignoff:live.clientSignoff||null,status:'completed',source:'legacy-admin-ticket',
-      createdAt:existing?.createdAt||firebase.firestore.FieldValue.serverTimestamp(),updatedAt:firebase.firestore.FieldValue.serverTimestamp(),lastUpdatedBy:actor.uid||null
-    };
-    tx.set(jobRef,record,{merge:true});
-    tx.update(ticketRef,{jobCardId:jobId,jobCardNumber:jobNumber,jobCardRevision:revision,jobCardUpdatedAt:firebase.firestore.FieldValue.serverTimestamp()});
-    tx.set(jobRef.collection('revisions').doc(String(revision).padStart(4,'0')),{revision,action:existing?'updated':'generated',changedBy:actor.uid||null,changedByName:actor.email||'Admin',changedByRole:actor.role||'super_admin',snapshot:record,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
-    const auditRef=db.collection('auditLogs').doc();
-    tx.set(auditRef,{action:existing?'jobcard.updated':'jobcard.generated',jobNumber,jobId,ticketId,actor:actor.email||actor.uid||'Admin',actorUid:actor.uid||null,actorRole:actor.role||null,revision,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
-    result={jobNumber,revision,created:!existing};
-  });
-  return result;
-}
-
 function generateJobCard(ticket){
   const svc=serviceLabel(ticket);
   const html=`<!DOCTYPE html>
@@ -1225,11 +1196,7 @@ function generateJobCard(ticket){
 <h2>Problem Description</h2>
 <div class="issue-box">${escapeHtml(ticket.issueTitle||ticket.problemDescription||"—")}<br/>${escapeHtml(ticket.issueDetail||"")}</div>
 <h2>Engineer Findings</h2>
-<div class="findings-box">${(ticket.notes||[]).filter(n=>(n.visibility==="customer"||n.type==="customer-visible")&&n.internal!==true).map(n=>`[${new Date(n.at).toLocaleDateString("en-ZA")}] ${escapeHtml(n.txt)}`).join("<br/>") || "No customer-visible action notes recorded."}</div>
-<h2>Diagnosis &amp; Work Performed</h2>
-<div class="findings-box"><strong>Diagnosis</strong><br/>${escapeHtml(ticket.engineerDiagnosis||ticket.diagnosis||"—")}<br/><br/><strong>Work performed</strong><br/>${escapeHtml(ticket.workPerformed||"—")}</div>
-<h2>Recommendations &amp; Outstanding Issues</h2>
-<div class="issue-box"><strong>Recommendations</strong><br/>${escapeHtml(ticket.recommendations||"—")}<br/><br/><strong>Outstanding issues</strong><br/>${escapeHtml(ticket.outstandingIssues||"—")}</div>
+<div class="findings-box">${(ticket.notes||[]).filter(n=>n.type==="engineer-note"||n.type==="note").map(n=>`[${new Date(n.at).toLocaleDateString("en-ZA")}] ${escapeHtml(n.txt)}`).join("<br/>") || "[ To be completed by engineer ]"}</div>
 <h2>Parts &amp; Labour</h2>
 <table class="parts-table">
   <tr><th>Item / Part</th><th>Qty</th><th>Unit Cost (R)</th><th>Total (R)</th></tr>
@@ -1242,7 +1209,7 @@ function generateJobCard(ticket){
 <div class="grid">
   <div class="row"><div class="key">Date Logged</div><div class="val">${ticket.createdAt?new Date(ticket.createdAt).toLocaleString("en-ZA"):"—"}</div></div>
   <div class="row"><div class="key">Assigned Engineer</div><div class="val">${escapeHtml(ticket.assignedEngineer||"Unassigned")}</div></div>
-  <div class="row"><div class="key">Date Resolved</div><div class="val">${ticket.resolvedAt?new Date(ticket.resolvedAt).toLocaleString("en-ZA"):"—"}</div></div>
+  <div class="row"><div class="key">Date Resolved</div><div class="val">_________________________</div></div>
   <div class="row"><div class="key">Job Card Printed</div><div class="val">${new Date().toLocaleString("en-ZA")}</div></div>
 </div>
 <div class="sig-section">
@@ -3531,7 +3498,172 @@ function NotificationCenter({role,adminUser,tickets,onOpenTicket,showToast}){
   </div>;
 }
 
-function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError,onAuth,onUpdate,onAddNote,onBack,onNewTicket,onSignOut,theme,toggleTheme,showToast}){
+/* ════════════════════════════════════════════════════
+   JOB CARD TAB
+   Per-ticket job card: customer info, ticket info and a work log of
+   what the engineer, sales, management and support actioned.
+   PDF is built in jobcard.js (jsPDF). Client copy hides internal notes.
+════════════════════════════════════════════════════ */
+const DEPT_COLORS={Engineer:"#00C896",Sales:"#6366F1",Management:"#8B5CF6",Support:"#0EA5E9",Team:"#64748B"};
+function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
+  const defaultDept=role==="engineer"?"Engineer":role==="finance"?"Sales":role==="support_agent"?"Support":"Management";
+  const [audience,setAudience]=useState("client");
+  const [dept,setDept]=useState(defaultDept);
+  const [txt,setTxt]=useState("");
+  const [vis,setVis]=useState(true);
+  const [busy,setBusy]=useState("");
+  const [emailTo,setEmailTo]=useState(ticket.email||"");
+  const [adding,setAdding]=useState(false);
+  useEffect(()=>{setEmailTo(ticket.email||"");},[ticket.ref,ticket.email]);
+  const entries=useMemo(()=>CITMJobCard.buildEntries(ticket,audience),[ticket,audience]);
+  const canAdd=canAny(role,"tickets.write","tickets.write_assigned","tickets.notes");
+  const meta={statusLabel:ST[ticket.status]?.l||ticket.status,serviceLabel:serviceLabel(ticket),cfg:{bizName:CFG.bizName,tagline:CFG.tagline,email:CFG.email,phone:"072 665 0565"}};
+  const makeDoc=aud=>CITMJobCard.pdf(ticket,{...meta,audience:aud});
+  const logSent=async(title,detail)=>{
+    try{await fsAppendTimeline(ticket.ref,{type:"jobcard",title,detail,actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorName:adminUser?.email||"Team member",actorRole:role});}
+    catch(e){console.warn("Job card log not recorded",e);}
+  };
+  const download=aud=>{
+    try{makeDoc(aud).save(CITMJobCard.fileName(ticket,aud));showToast(`${aud==="internal"?"Internal":"Client"} job card downloaded ✓`);}
+    catch(e){console.error(e);showToast(e.message||"Could not build PDF","error");}
+  };
+  const sendWhatsApp=async()=>{
+    if(!ticket.phone){showToast("This ticket has no client phone number","error");return;}
+    setBusy("wa");
+    try{
+      const doc=makeDoc("client");
+      const name=CITMJobCard.fileName(ticket,"client");
+      const text=CITMJobCard.whatsappText(ticket,meta.cfg);
+      const file=new File([doc.output("blob")],name,{type:"application/pdf"});
+      if(navigator.canShare&&navigator.canShare({files:[file]})){
+        try{
+          await navigator.share({files:[file],text,title:name});
+          await logSent("Job card shared with client","Shared as PDF via device share sheet (WhatsApp)");
+          showToast("Job card shared ✓");
+        }catch(e){ if(e&&e.name!=="AbortError") throw e; }
+      }else{
+        doc.save(name);
+        window.open(waUrl(ticket.phone,text),"_blank","noopener,noreferrer");
+        await logSent("Job card sent to client","PDF downloaded and WhatsApp chat opened to "+ticket.phone);
+        showToast("PDF downloaded. Attach it in the WhatsApp chat that just opened.");
+      }
+    }catch(e){console.error(e);showToast(e.message||"WhatsApp send failed","error");}
+    setBusy("");
+  };
+  const sendEmail=async()=>{
+    const to=emailTo.trim();
+    if(!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(to)){showToast("Enter a valid client email address","error");return;}
+    setBusy("email");
+    try{
+      const doc=makeDoc("client");
+      const name=CITMJobCard.fileName(ticket,"client");
+      const blob=doc.output("blob");
+      const path=`tickets/${ticket.ref}/emailAttachments/${Date.now()}_${Math.random().toString(36).slice(2,8)}_${name}`;
+      const snap=await storage.ref(path).put(blob,{contentType:"application/pdf"});
+      const url=await snap.ref.getDownloadURL();
+      const idToken=auth.currentUser?await auth.currentUser.getIdToken(true):null;
+      if(!idToken) throw new Error("Your staff session has expired. Please sign in again.");
+      const res=await fetch(`${CFG.functionsBase}/.netlify/functions/send-ticket-email`,{
+        method:"POST",
+        headers:{"Content-Type":"application/json","Authorization":`Bearer ${idToken}`},
+        body:JSON.stringify({
+          ticketId:ticket.ref,to,
+          subject:CITMJobCard.emailSubject(ticket),
+          body:CITMJobCard.emailHtml(ticket,meta.cfg),
+          attachments:[{name,filename:name,size:blob.size,type:"application/pdf",url,path}],
+          threadId:ticket.ref,staffName:adminUser?.email||"Cyber I.T Masters Support",staffEmail:adminUser?.email||null,
+          replyTo:`tickets+${ticket.ref}@mbulahenigroup.co.za`
+        })
+      });
+      const json=await res.json().catch(()=>({}));
+      if(!res.ok||!json.success) throw new Error(json.error||`Send failed (${res.status})`);
+      await logSent("Job card emailed to client",`Sent to ${to}`);
+      showToast(`Job card emailed to ${to} ✓`);
+    }catch(e){console.error(e);showToast(e.message||"Email send failed","error");}
+    setBusy("");
+  };
+  const add=async()=>{
+    if(!txt.trim()) return;
+    setAdding(true);
+    const ok=await onAddAction(ticket.ref,{dept,txt:txt.trim(),clientVisible:vis});
+    if(ok) setTxt("");
+    setAdding(false);
+  };
+  const lbl={fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8};
+  return <div className="detail-body">
+    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:14}}>
+      <div>
+        <div style={{fontSize:14,fontWeight:800,color:"var(--text)"}}>Job Card · {ticket.ref}</div>
+        <div style={{fontSize:10,color:"var(--text3)",marginTop:3}}>Customer, ticket and everything actioned by Engineering, Sales, Management and Support</div>
+      </div>
+      <div style={{display:"flex",gap:6}}>
+        <button className={`btn btn-sm ${audience==="client"?"btn-primary":"btn-secondary"}`} onClick={()=>setAudience("client")}>Client copy</button>
+        <button className={`btn btn-sm ${audience==="internal"?"btn-primary":"btn-secondary"}`} onClick={()=>setAudience("internal")}>Internal copy</button>
+      </div>
+    </div>
+
+    <div style={{fontSize:10,color:"var(--text3)",marginBottom:12}}>
+      {audience==="client"
+        ?"Client copy shows status changes, engineer updates, parts and actions marked “show to client”. Internal notes and time logs are left out."
+        :"Internal copy includes everything, including internal notes and time tracking. Do not send this to the client."}
+    </div>
+
+    <div style={lbl}>Customer & ticket</div>
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 16px",marginBottom:8}}>
+      {[["Client",ticket.clientName||ticket.name],["Company",ticket.company],["Phone",ticket.phone],["Email",ticket.email],
+        ["Service",meta.serviceLabel],["Priority",ticket.priority],["Status",meta.statusLabel],["Engineer",ticket.assignedEngineer||"Unassigned"]
+      ].map(([l,v])=><div key={l} className="detail-row"><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}
+    </div>
+
+    <div className="divider"/>
+    <div style={lbl}>Work log ({entries.length})</div>
+    {entries.length===0&&<div style={{fontSize:12,color:"var(--text4)",marginBottom:10}}>Nothing recorded yet.</div>}
+    <div style={{maxHeight:300,overflowY:"auto",marginBottom:12}}>
+      {entries.map((e,i)=>{const c=DEPT_COLORS[e.dept]||DEPT_COLORS.Team;return <div key={i} className="note-item" style={{borderLeft:`3px solid ${c}`}}>
+        <div style={{display:"flex",gap:8,alignItems:"center",marginBottom:3,flexWrap:"wrap"}}>
+          <span style={{fontSize:9,fontWeight:800,color:c,textTransform:"uppercase",letterSpacing:"0.08em"}}>{e.dept}</span>
+          <span style={{fontSize:11,fontWeight:700,color:"var(--text)"}}>{e.title}</span>
+          {e.internalOnly&&<span style={{fontSize:9,color:"#F59E0B",border:"1px solid #F59E0B",borderRadius:8,padding:"0 6px"}}>internal</span>}
+        </div>
+        {e.detail&&<div className="note-text">{e.detail}</div>}
+        <div className="note-meta">{e.actor} · {e.at?new Date(e.at).toLocaleString("en-ZA"):"—"}</div>
+      </div>;})}
+    </div>
+
+    {canAdd&&<>
+      <div className="divider"/>
+      <div style={lbl}>Add an action to the job card</div>
+      <div style={{display:"flex",gap:8,marginBottom:6,flexWrap:"wrap"}}>
+        <select className="field-input" style={{width:"auto",fontSize:12}} value={dept} onChange={e=>setDept(e.target.value)}>
+          {CITMJobCard.DEPTS.map(d=><option key={d}>{d}</option>)}
+        </select>
+        <label style={{display:"flex",alignItems:"center",gap:6,fontSize:11,color:"var(--text2)"}}>
+          <input type="checkbox" checked={vis} onChange={e=>setVis(e.target.checked)}/> Show to client
+        </label>
+      </div>
+      <textarea className="field-input" style={{minHeight:56,fontSize:12,lineHeight:1.5,marginBottom:6,width:"100%"}} value={txt} onChange={e=>setTxt(e.target.value)} placeholder="e.g. Replaced faulty SSD and reinstalled Windows · Quote sent for approval · Approved discount…"/>
+      <button className="btn btn-primary btn-sm" onClick={add} disabled={adding||!txt.trim()}>{adding?"Adding…":"+ Add to job card"}</button>
+    </>}
+
+    <div className="divider"/>
+    <div style={lbl}>Download or send</div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
+      <button className="btn btn-pdf btn-sm" onClick={()=>download("client")}>📄 Download client PDF</button>
+      <button className="btn btn-secondary btn-sm" onClick={()=>download("internal")}>🔒 Download internal PDF</button>
+    </div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:6}}>
+      <button className="btn btn-wa btn-sm" onClick={sendWhatsApp} disabled={busy!==""||!ticket.phone}>{busy==="wa"?"Preparing…":"💬 Send via WhatsApp"}</button>
+      <span style={{fontSize:10,color:"var(--text3)"}}>{ticket.phone?`To ${ticket.phone}. On phones the PDF is shared straight into WhatsApp; on a computer it downloads and opens the chat so you can attach it.`:"No phone number on this ticket."}</span>
+    </div>
+    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
+      <input className="field-input" style={{flex:1,minWidth:200,fontSize:12}} type="email" value={emailTo} onChange={e=>setEmailTo(e.target.value)} placeholder="client@example.com"/>
+      <button className="btn btn-email btn-sm" onClick={sendEmail} disabled={busy!==""}>{busy==="email"?"Sending…":"✉️ Send via Email"}</button>
+    </div>
+    <div style={{fontSize:10,color:"var(--text4)",marginTop:6}}>WhatsApp and email always send the client copy.</div>
+  </div>;
+}
+
+function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError,onAuth,onUpdate,onAddNote,onAddAction,onBack,onNewTicket,onSignOut,theme,toggleTheme,showToast}){
   const role=normaliseRole(userProfile?.role || "support_agent");
   const isSuperAdmin=role==="super_admin";
   const [pw,setPw]=useState(""); const [pwErr,setPwErr]=useState("");
@@ -3541,11 +3673,8 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
   const [note,setNote]=useState(""); const [eqRef,setEqRef]=useState("");
   const [saving,setSaving]=useState(false);
   const [activeTab,setActiveTab]=useState("tickets");
-  const [sharedJobCards,setSharedJobCards]=useState([]);
-  const [jobCardBusy,setJobCardBusy]=useState(false);
   const [slaTick,setSlaTick]=useState(Date.now());
   useEffect(()=>{const id=setInterval(()=>setSlaTick(Date.now()),30000);return()=>clearInterval(id);},[]);
-  useEffect(()=>{if(!authed||!(isSuperAdmin||["operations_manager","service_manager","dispatcher"].includes(role)))return;const unsub=db.collection("jobs").orderBy("updatedAt","desc").limit(500).onSnapshot(snap=>setSharedJobCards(snap.docs.map(d=>({id:d.id,...deTs(d.data())}))),err=>console.warn("Job card register unavailable",err));return()=>unsub();},[authed]);
   const [detailTab,setDetailTab]=useState("overview");
 
   const [activeEngineer,setActiveEngineer]=useState("Unassigned");
@@ -3950,7 +4079,6 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
           <div className="nav-section">
             <div className="nav-label">Tickets</div>
             <button className={`nav-item${activeTab==="tickets"?" active":""}`} onClick={()=>setActiveTab("tickets")}><span className="ni">🎫</span>All Tickets{tickets.length>0&&<span className="badge">{tickets.length}</span>}</button>
-            {(isSuperAdmin||["operations_manager","service_manager","dispatcher"].includes(role))&&<button className={`nav-item${activeTab==="jobcards"?" active":""}`} onClick={()=>setActiveTab("jobcards")}><span className="ni">🧰</span>Job Cards{sharedJobCards.length>0&&<span className="badge">{sharedJobCards.length}</span>}</button>}
             {canAny(role,"customers.read")&&<button className={`nav-item${activeTab==="customers"?" active":""}`} onClick={()=>setActiveTab("customers")}><span className="ni">👤</span>Customers</button>}
             {canAny(role,"assets.read")&&<button className={`nav-item${activeTab==="assets"?" active":""}`} onClick={()=>setActiveTab("assets")}><span className="ni">🖥️</span>Assets / CMDB</button>}
             {canAny(role,"sla.read")&&<button className={`nav-item${activeTab==="sla"?" active":""}`} onClick={()=>setActiveTab("sla")}><span className="ni">⏱️</span>SLA Engine</button>}
@@ -4028,8 +4156,8 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
       <div className="content-area">
         <div className="topbar">
           <div className="topbar-left">
-            <div className="topbar-title">{activeTab==="tickets"?"Ticket Manager":activeTab==="jobcards"?"Job Cards":activeTab==="customers"?"Customer 360":activeTab==="assets"?"Asset / CMDB":activeTab==="sla"?"SLA Engine":activeTab==="automation"?"Automation Engine":activeTab==="notifications"?"Notification Centre":activeTab==="analytics"?"Service Analytics":activeTab==="team"?"Team & Access":"Log New Ticket"}</div>
-            <div className="topbar-sub">{activeTab==="tickets"?`${filtered.length} result${filtered.length!==1?"s":""}`:activeTab==="jobcards"?`${sharedJobCards.length} job card${sharedJobCards.length===1?"":"s"}`:activeTab==="customers"?"Customer master · Assets · Service history":activeTab==="assets"?`${assets?.length||0} managed asset${(assets?.length||0)!==1?"s":""}`:activeTab==="sla"?"Priority targets · business clock · breach monitoring":activeTab==="automation"?"Triggers · conditions · actions":activeTab==="notifications"?`${notificationCount} unread operational notification${notificationCount===1?"":"s"}`:activeTab==="analytics"?"CSAT · SLA · Time · Service Quality":activeTab==="team"?"Identity · Roles · Accounts · Access":""}</div>
+            <div className="topbar-title">{activeTab==="tickets"?"Ticket Manager":activeTab==="customers"?"Customer 360":activeTab==="assets"?"Asset / CMDB":activeTab==="sla"?"SLA Engine":activeTab==="automation"?"Automation Engine":activeTab==="notifications"?"Notification Centre":activeTab==="analytics"?"Service Analytics":activeTab==="team"?"Team & Access":"Log New Ticket"}</div>
+            <div className="topbar-sub">{activeTab==="tickets"?`${filtered.length} result${filtered.length!==1?"s":""}`:activeTab==="customers"?"Customer master · Assets · Service history":activeTab==="assets"?`${assets?.length||0} managed asset${(assets?.length||0)!==1?"s":""}`:activeTab==="sla"?"Priority targets · business clock · breach monitoring":activeTab==="automation"?"Triggers · conditions · actions":activeTab==="notifications"?`${notificationCount} unread operational notification${notificationCount===1?"":"s"}`:activeTab==="analytics"?"CSAT · SLA · Time · Service Quality":activeTab==="team"?"Identity · Roles · Accounts · Access":""}</div>
           </div>
           <div className="topbar-right">
             {overdueCount>0&&<span style={{background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",color:"#F87171",fontSize:11,fontWeight:700,padding:"4px 10px",borderRadius:6,animation:"blink 1.5s infinite"}}>⚠️ {overdueCount} SLA Breach{overdueCount>1?"es":""}</span>}
@@ -4074,13 +4202,6 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
           }}/>
         )}
 
-        {activeTab==="jobcards"&&<div className="page-content">
-          <div className="section-head"><div className="section-num">JC</div><div><div className="section-title">Job Cards Register</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>Shared service records · Engineer, Management and Customer portals</div></div><div style={{marginLeft:"auto",fontSize:11,color:"var(--text3)"}}>{sharedJobCards.length} records</div></div>
-          <div className="card"><div className="card-body" style={{overflowX:"auto"}}>
-            {sharedJobCards.length===0?<div style={{padding:24,textAlign:"center",color:"var(--text3)"}}>No job cards have been generated yet. Open a resolved ticket and choose Generate / View Job Card.</div>:
-            <table className="data-table"><thead><tr><th>Job Card</th><th>Ticket</th><th>Customer</th><th>Engineer</th><th>Completed</th><th>Revision</th><th>Actions</th></tr></thead><tbody>{sharedJobCards.map(job=><tr key={job.id}><td className="mono" style={{color:AC,fontWeight:700}}>{job.jobNumber||job.id}</td><td>{job.ticketRef||job.ticketId||'—'}</td><td>{job.customerName||job.customer?.name||'—'}</td><td>{job.engineer?.name||'—'}</td><td>{job.completionDate?new Date(job.completionDate).toLocaleDateString('en-ZA'):'—'}</td><td>{job.revision||1}</td><td><button className="btn btn-secondary btn-sm" onClick={()=>{const ticket=tickets.find(t=>String(t.ref)===String(job.ticketId||job.ticketRef))||{};generateJobCard({...ticket,ref:job.ticketRef||ticket.ref||job.ticketId,clientName:job.customer?.name||job.customerName||ticket.clientName,company:job.customer?.company||ticket.company,phone:job.customer?.phone||job.customerPhone||ticket.phone,email:job.customer?.email||job.customerEmail||ticket.email,issueTitle:job.ticketInformation?.issueTitle||ticket.issueTitle,issueDetail:job.ticketInformation?.issueDetail||ticket.issueDetail,deviceType:job.ticketInformation?.device||ticket.deviceType,engineerDiagnosis:job.diagnosis,workPerformed:job.workPerformed,recommendations:job.recommendations,outstandingIssues:job.outstandingIssues,parts:job.partsUsed||[],clientSignoff:job.customerSignoff,status:'resolved',assignedEngineer:job.engineer?.name||ticket.assignedEngineer,resolvedAt:job.completionDate,createdAt:ticket.createdAt});}}>Open / Print</button></td></tr>)}</tbody></table>}
-          </div></div>
-        </div>}
         {activeTab==="customers"&&<Customer360 tickets={tickets} role={role} showToast={showToast}/>}
         {activeTab==="assets"&&<AssetCMDB assets={assets||[]} tickets={tickets} role={role} adminUser={adminUser} customers={buildCustomer360(tickets)} engineerOptions={teamEngineers.map(e=>e.name)} showToast={showToast} assetDbError={assetDbError}/>} 
        {activeTab==="team"&&isSuperAdmin&&<TeamAccess adminUser={adminUser} showToast={showToast} onEngineersChanged={setTeamEngineers}/>}
@@ -4218,6 +4339,9 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
                     <button className={`detail-tab${detailTab==="actions"?" active":""}`} onClick={()=>setDetailTab("actions")}>
                       ⚡ Actions
                     </button>
+                    <button className={`detail-tab${detailTab==="jobcard"?" active":""}`} onClick={()=>setDetailTab("jobcard")}>
+                      📄 Job Card
+                    </button>
                   </div>
 
                   {detailTab==="overview"&&(
@@ -4312,6 +4436,8 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
 
                   {detailTab==="timeline"&&<TicketTimeline ticket={tk} showToast={showToast}/>}
 
+                  {detailTab==="jobcard"&&<JobCardTab ticket={tk} role={role} adminUser={adminUser} showToast={showToast} onAddAction={onAddAction}/>}
+
                   {detailTab==="email"&&(
                     <EmailTab
                       ticket={tk}
@@ -4338,6 +4464,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
                         {(!tk.notes||tk.notes.length===0)&&<p style={{fontSize:12,color:"var(--text4)"}}>No notes yet.</p>}
                         {(tk.notes||[]).map((n,i)=>(
                           <div key={i} className="note-item" style={{borderLeft:`3px solid ${n.type==="engineer-note"?AC:"var(--border2)"}`}}>
+                            {n.type==="action"&&<div style={{fontSize:9,fontWeight:700,color:"#6366F1",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:3}}>Job card action · {n.dept}{n.clientVisible===false?" · internal":""}</div>}
                             {n.type==="engineer-note"&&<div style={{fontSize:9,fontWeight:700,color:AC,textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:3}}>Engineer Note</div>}
                             <div className="note-text">{n.txt}</div>
                             <div className="note-meta">{new Date(n.at).toLocaleString("en-ZA")}</div>
@@ -4351,7 +4478,6 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
 
   {detailTab === "actions" && (
   <div className="detail-body">
-    {(isSuperAdmin||['operations_manager','service_manager','dispatcher'].includes(role))&&(['resolved','closed','awaiting-signoff'].includes(String(tk.status||'').toLowerCase())||tk.workCompleted===true)&&<div style={{border:'1px solid rgba(0,200,150,.35)',background:'rgba(0,200,150,.07)',borderRadius:10,padding:12,marginBottom:14}}><div style={{fontSize:10,fontWeight:800,color:AC,textTransform:'uppercase',letterSpacing:'.08em',marginBottom:8}}>Service completion record</div><div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>{tk.jobCardNumber&&<strong className="mono" style={{color:AC}}>{tk.jobCardNumber}</strong>}<button className="btn btn-primary btn-sm" disabled={jobCardBusy} onClick={async()=>{setJobCardBusy(true);try{const saved=await saveSharedJobCard(tk,{uid:adminUser?.uid,email:adminUser?.email,role});showToast(`${saved.created?'Generated':'Updated'} ${saved.jobNumber} · Revision ${saved.revision}`);const refreshed={...tk,jobCardNumber:saved.jobNumber};generateJobCard(refreshed);}catch(error){showToast(error.message||'Unable to generate job card.');}finally{setJobCardBusy(false);}}}>{jobCardBusy?'Saving…':tk.jobCardNumber?'View / Update Job Card':'Generate Job Card'}</button></div><div style={{fontSize:10,color:'var(--text3)',marginTop:7}}>Creates a shared, revision-tracked record and opens the printable job card.</div></div>}
     {/* WhatsApp Smart Sync */}
     <div style={{marginBottom:16}}>
       <div style={{fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:10}}>
@@ -4637,7 +4763,7 @@ function Root(){
       const current=tickets.find(t=>t.ref===ref);
       const next={...changes};
       const events=[];
-      const actor={actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorName:adminUser?.email||userProfile?.displayName||"Team member"};
+      const actor={actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorName:adminUser?.email||userProfile?.displayName||"Team member",actorRole:normaliseRole(userProfile?.role||"support_agent")};
       if(current&&Object.prototype.hasOwnProperty.call(changes,"status")&&changes.status!==current.status){
         const wasPaused=SLA_PAUSED_STATUSES.includes(current.status);
         const willPause=SLA_PAUSED_STATUSES.includes(changes.status);
@@ -4673,7 +4799,8 @@ function Root(){
       showToast("Updated ✓");
     }catch(e){console.error(e);showToast("Update failed","error");}
   };
-  const addNote=async(ref,txt,type="note",engineer="")=>{try{await fsNote(ref,txt,type,engineer,{uid:adminUser?.uid,email:adminUser?.email,name:userProfile?.displayName||adminUser?.email||engineer||"Team member"});showToast("Note added ✓");}catch(e){console.error(e);showToast("Note failed","error");}};
+  const addNote=async(ref,txt,type="note",engineer="")=>{try{await fsNote(ref,txt,type,engineer,{uid:adminUser?.uid,email:adminUser?.email,role:normaliseRole(userProfile?.role||"support_agent"),name:userProfile?.displayName||adminUser?.email||engineer||"Team member"});showToast("Note added ✓");}catch(e){console.error(e);showToast("Note failed","error");}};
+  const addAction=async(ref,a)=>{try{await fsAddAction(ref,a,{uid:adminUser?.uid,email:adminUser?.email,role:normaliseRole(userProfile?.role||"support_agent"),name:userProfile?.displayName||adminUser?.email||"Team member"});showToast("Action added to job card ✓");return true;}catch(e){console.error(e);showToast("Could not add action","error");return false;}};
 
   if(dbLoading)return<Spinner/>;
 
@@ -4689,7 +4816,7 @@ function Root(){
         </div>
       )}
       {view==="success"&&lastTicket&&<SuccessScreen ticket={lastTicket} onBack={()=>setView("portal")}/>}
-      {view==="admin"&&<Admin tickets={tickets} assets={assets} assetDbError={assetDbError} loading={dbLoading} authed={!!adminUser} adminUser={adminUser} userProfile={userProfile} onAuth={(u,p)=>{setAdminUser(u);setUserProfile(p);}} onUpdate={updateTicket} onAddNote={addNote} onBack={()=>{setView("portal");}} onSignOut={signOut} onNewTicket={addTicket} theme={theme} toggleTheme={toggleTheme} showToast={showToast}/>}
+      {view==="admin"&&<Admin tickets={tickets} assets={assets} assetDbError={assetDbError} loading={dbLoading} authed={!!adminUser} adminUser={adminUser} userProfile={userProfile} onAuth={(u,p)=>{setAdminUser(u);setUserProfile(p);}} onUpdate={updateTicket} onAddNote={addNote} onAddAction={addAction} onBack={()=>{setView("portal");}} onSignOut={signOut} onNewTicket={addTicket} theme={theme} toggleTheme={toggleTheme} showToast={showToast}/>}
       <Toast msg={toast.msg} type={toast.type}/>
     </>
   );
