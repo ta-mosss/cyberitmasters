@@ -1876,7 +1876,7 @@ function timelineFallback(ticket){
   if(ticket.closedAt) events.push({id:"fallback-closed",type:"status",title:"Ticket closed",detail:"Ticket moved to closed",at:ticket.closedAt,actorName:actor});
   return events;
 }
-function timelineIcon(type){return {created:"🎫",status:"🔄",assignment:"👨‍🔧",note:"📝",parts:"🔩",time:"⏱️",quote:"📄",signoff:"✍️",update:"⚙️"}[type]||"•";}
+function timelineIcon(type){return {created:"🎫",status:"🔄",assignment:"👨‍🔧",note:"📝",parts:"🔩",time:"⏱️",quote:"📄",signoff:"✍️",update:"⚙️",notify:"🔔",email:"✉️",jobcard:"📄"}[type]||"•";}
 function timelineColor(type){return {created:AC,status:"#8B5CF6",assignment:"#0EA5E9",note:"#F59E0B",parts:"#F97316",time:"#10B981",quote:"#6366F1",signoff:"#14B8A6",update:"#64748B"}[type]||"#64748B";}
 function TicketTimeline({ticket,showToast}){
   const stored=Array.isArray(ticket?.timeline)?ticket.timeline:[];
@@ -1979,18 +1979,51 @@ function Toast({msg,type}){if(!msg)return null;return<div className={`toast ${ty
 const fi={className:"field-input"};
 
 /* ── STATUS UPDATE MODAL ── */
-async function notifyClient({ticket,newStatus,statement,actor,showToast}){
-  const channels=Array.isArray(ticket.channels)&&ticket.channels.length?ticket.channels:["whatsapp"];
-  const body=buildStatusUpdateMsg(ticket,newStatus,statement);
+/* Plain-HTML version of the status update for email (the WhatsApp text uses *bold* markers). */
+function buildStatusUpdateEmailHtml(t,newStatus,statement){
+  const label=ST[newStatus]?.l||newStatus;
+  const name=escapeHtml(t.clientName||t.name||"there");
+  const note=escapeHtml(statement||"No additional details provided.").replace(/\n/g,"<br/>");
+  const signoff=newStatus==="resolved"
+    ?`<p style="margin:16px 0"><strong>Please complete your digital sign-off</strong> so we can close the ticket:<br/><a href="https://cyberit.mbulahenigroup.co.za/clientsignoff.html?ticketId=${encodeURIComponent(t.ref)}">Open the sign-off form</a></p><p>We'd love your feedback: <a href="${escapeHtml(CFG.googleReview)}">leave a Google review</a>.</p>`:"";
+  return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#111;line-height:1.6">
+<p>Hello ${name},</p>
+<p>Your support ticket has been updated.</p>
+<table style="border-collapse:collapse;margin:8px 0">
+<tr><td style="padding:3px 14px 3px 0;color:#666">Reference</td><td><strong>${escapeHtml(t.ref)}</strong></td></tr>
+<tr><td style="padding:3px 14px 3px 0;color:#666">Service</td><td>${escapeHtml(serviceLabel(t))}</td></tr>
+<tr><td style="padding:3px 14px 3px 0;color:#666">New status</td><td><strong>${escapeHtml(label)}</strong></td></tr>
+<tr><td style="padding:3px 14px 3px 0;color:#666">Updated</td><td>${escapeHtml(new Date().toLocaleString("en-ZA"))}</td></tr>
+</table>
+<p style="margin:12px 0 4px"><strong>Update from our team</strong></p>
+<p style="margin:0;padding:10px 12px;background:#f5f7f9;border-left:3px solid #00C896">${note}</p>
+${signoff}
+<p>For any questions, reply to this email and quote <strong>${escapeHtml(t.ref)}</strong>.</p>
+<p>Kind regards,<br/>${escapeHtml(CFG.bizName)}<br/><span style="color:#666">${escapeHtml(CFG.tagline)} | ${escapeHtml(CFG.email)}</span></p></div>`;
+}
+
+/* Which channels does this ticket's client prefer, and which are actually possible? */
+function notifyDefaults(ticket,newStatus){
+  const pref=Array.isArray(ticket.channels)&&ticket.channels.length?ticket.channels:["whatsapp"];
+  return {
+    notify:NOTIFY_STATUSES.includes(newStatus),
+    whatsapp:pref.includes("whatsapp")&&!!ticket.phone,
+    email:pref.includes("email")&&!!ticket.email
+  };
+}
+
+/* channels: {whatsapp:boolean,email:boolean}. Each channel is independent and optional. */
+async function notifyClient({ticket,newStatus,statement,channels,actor,showToast}){
+  const want=channels||{whatsapp:true,email:false};
   const result={whatsapp:null,email:null};
-  if(channels.includes("whatsapp")&&ticket.phone){
-    const url=waUrl(ticket.phone,body);
+  if(want.whatsapp&&ticket.phone){
+    const url=waUrl(ticket.phone,buildStatusUpdateMsg(ticket,newStatus,statement));
     try{window.open(url,"_blank","noopener,noreferrer");result.whatsapp="opened";}catch(e){result.whatsapp="failed";}
   }
-  if(channels.includes("email")&&ticket.email){
+  if(want.email&&ticket.email){
     try{
       const token=auth.currentUser?await auth.currentUser.getIdToken():null;
-      const res=await fetch(`${CFG.functionsBase}/.netlify/functions/send-ticket-email`,{method:"POST",headers:{"Content-Type":"application/json",...(token?{"Authorization":`Bearer ${token}`}:{})},body:JSON.stringify({ticketId:ticket.ref,to:ticket.email,subject:`Ticket ${ticket.ref} — ${ST[newStatus]?.l||newStatus}`,body,attachments:[],threadId:ticket.ref,staffName:actor?.name||"Cyber I.T Masters Support",staffEmail:actor?.email||null,replyTo:`tickets+${ticket.ref}@mbulahenigroup.co.za`})});
+      const res=await fetch(`${CFG.functionsBase}/.netlify/functions/send-ticket-email`,{method:"POST",headers:{"Content-Type":"application/json",...(token?{"Authorization":`Bearer ${token}`}:{})},body:JSON.stringify({ticketId:ticket.ref,to:ticket.email,subject:`Ticket ${ticket.ref} - ${ST[newStatus]?.l||newStatus}`,body:buildStatusUpdateEmailHtml(ticket,newStatus,statement),attachments:[],threadId:ticket.ref,staffName:actor?.name||"Cyber I.T Masters Support",staffEmail:actor?.email||null,replyTo:`tickets+${ticket.ref}@mbulahenigroup.co.za`})});
       const json=await res.json().catch(()=>({})); if(!res.ok||!json.success)throw new Error(json.error||`Email failed (${res.status})`); result.email="sent";
     }catch(e){console.error("Client email notification failed",e);result.email="failed";showToast?.("Email notification failed; status was still saved","error");}
   }
@@ -1998,14 +2031,49 @@ async function notifyClient({ticket,newStatus,statement,actor,showToast}){
 }
 
 function StatusUpdateModal({ticket,newStatus,onConfirm,onCancel}){
+  const def=notifyDefaults(ticket,newStatus);
   const [statement,setStatement]=useState("");
-  const needsStatement=NOTIFY_STATUSES.includes(newStatus); const statusLabel=ST[newStatus]?.l||newStatus; const statusColor=ST[newStatus]?.c||"#64748B";
-  const channels=Array.isArray(ticket.channels)&&ticket.channels.length?ticket.channels:["whatsapp"];
+  const [notify,setNotify]=useState(def.notify&&(def.whatsapp||def.email));
+  const [wa,setWa]=useState(def.whatsapp);
+  const [em,setEm]=useState(def.email);
+  const [busy,setBusy]=useState(false);
+  const statusLabel=ST[newStatus]?.l||newStatus; const statusColor=ST[newStatus]?.c||"#64748B";
+  const noChannel=notify&&!wa&&!em;
+  const needsStatement=notify;
+  const blocked=busy||noChannel||(needsStatement&&!statement.trim());
   const msg=buildStatusUpdateMsg(ticket,newStatus,statement);
-  return <div className="modal-overlay" onClick={e=>{if(e.target===e.currentTarget)onCancel();}}><div className="modal-box fu"><div className="modal-header"><div><div style={{fontSize:16,fontWeight:700,color:"var(--text)"}}>Update Status</div><div style={{fontSize:12,color:"var(--text3)",marginTop:2}}>{ticket.ref} → <span style={{color:statusColor,fontWeight:700}}>{statusLabel}</span></div></div><button className="btn btn-ghost btn-sm" onClick={onCancel}>✕</button></div><div className="modal-body"><div style={{background:"rgba(0,200,150,.06)",border:"1px solid rgba(0,200,150,.2)",borderRadius:8,padding:"10px 14px",marginBottom:14,fontSize:12,color:"var(--text2)"}}>{needsStatement?`This update will notify the client using their selected channel${channels.length>1?"s":""}: ${channels.join(" + ")}.`:`Confirm status change to "${statusLabel}".`}</div>{needsStatement&&<><div className="form-field" style={{marginBottom:14}}><Lbl c="Engineer Statement / Notes for Client *"/><textarea className="field-input" style={{minHeight:100,marginTop:4}} value={statement} onChange={e=>setStatement(e.target.value)} placeholder="Explain what was completed, what is pending, or what the client needs to do next." autoFocus/></div>{statement.trim()&&<div style={{marginBottom:14}}><div style={{fontSize:10,fontWeight:700,color:"var(--text3)",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8}}>Notification Preview</div><div className="wa-preview"><div className="wa-bubble">{msg}</div></div></div>}</>}{channels.includes("email")&&!ticket.email&&<div style={{color:"#F59E0B",fontSize:11,marginBottom:12}}>Email is selected for this ticket, but no client email address is stored. The update will still be saved and WhatsApp will be used if selected.</div>}<div style={{display:"flex",gap:8,justifyContent:"flex-end"}}><button className="btn btn-secondary" onClick={onCancel}>Cancel</button><button className="btn btn-primary" onClick={()=>onConfirm(statement)} disabled={needsStatement&&!statement.trim()}>✓ Save & Notify</button></div></div></div></div>;
+  const chRow=(id,label,icon,on,setOn,available,missing)=><label style={{display:"flex",alignItems:"center",gap:8,padding:"9px 12px",border:"1px solid var(--border)",borderRadius:8,background:on&&available?"rgba(0,200,150,.07)":"var(--bg)",opacity:available?1:.55,cursor:available?"pointer":"not-allowed",flex:1,minWidth:150}}>
+    <input type="checkbox" checked={on&&available} disabled={!available} onChange={e=>setOn(e.target.checked)}/>
+    <span style={{fontSize:12,fontWeight:700,color:"var(--text)"}}>{icon} {label}</span>
+    <span style={{fontSize:10,color:"var(--text3)",marginLeft:"auto",textAlign:"right"}}>{available?(id==="wa"?ticket.phone:ticket.email):missing}</span>
+  </label>;
+  const submit=async()=>{if(blocked)return;setBusy(true);try{await onConfirm(statement,{notify,channels:{whatsapp:wa&&!!ticket.phone,email:em&&!!ticket.email}});}finally{setBusy(false);}};
+  return <div className="modal-overlay" onClick={e=>{if(e.target===e.currentTarget)onCancel();}}><div className="modal-box fu">
+    <div className="modal-header"><div><div style={{fontSize:16,fontWeight:700,color:"var(--text)"}}>Update Status</div><div style={{fontSize:12,color:"var(--text3)",marginTop:2}}>{ticket.ref} → <span style={{color:statusColor,fontWeight:700}}>{statusLabel}</span></div></div><button className="btn btn-ghost btn-sm" onClick={onCancel}>✕</button></div>
+    <div className="modal-body">
+      <label style={{display:"flex",alignItems:"center",gap:10,padding:"11px 14px",marginBottom:12,borderRadius:8,cursor:"pointer",border:`1px solid ${notify?"rgba(0,200,150,.35)":"var(--border)"}`,background:notify?"rgba(0,200,150,.06)":"var(--bg)"}}>
+        <input type="checkbox" checked={notify} onChange={e=>setNotify(e.target.checked)}/>
+        <div><div style={{fontSize:13,fontWeight:700,color:"var(--text)"}}>Notify the client about this update</div>
+        <div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>{notify?"Choose how below. The status is saved either way.":"The status will be saved without contacting the client."}</div></div>
+      </label>
+      {notify&&<div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:noChannel?6:12}}>
+        {chRow("wa","WhatsApp","💬",wa,setWa,!!ticket.phone,"no phone on ticket")}
+        {chRow("em","Email","✉️",em,setEm,!!ticket.email,"no email on ticket")}
+      </div>}
+      {noChannel&&<div style={{color:"#F59E0B",fontSize:11,marginBottom:12}}>Select at least one channel, or untick “Notify the client” to save without notifying.</div>}
+      <div className="form-field" style={{marginBottom:14}}>
+        <Lbl c={notify?"Engineer statement / notes for client *":"Internal note (optional, not sent to client)"}/>
+        <textarea className="field-input" style={{minHeight:100,marginTop:4}} value={statement} onChange={e=>setStatement(e.target.value)} placeholder={notify?"Explain what was completed, what is pending, or what the client needs to do next.":"Add a private note about this status change (optional)."} autoFocus/>
+      </div>
+      {notify&&wa&&statement.trim()&&<div style={{marginBottom:14}}><div style={{fontSize:10,fontWeight:700,color:"var(--text3)",textTransform:"uppercase",letterSpacing:".08em",marginBottom:8}}>WhatsApp preview</div><div className="wa-preview"><div className="wa-bubble">{msg}</div></div></div>}
+      <div style={{display:"flex",gap:8,justifyContent:"flex-end"}}>
+        <button className="btn btn-secondary" onClick={onCancel}>Cancel</button>
+        <button className="btn btn-primary" onClick={submit} disabled={blocked}>{busy?"Saving…":notify?"✓ Save & Notify":"✓ Save only"}</button>
+      </div>
+    </div>
+  </div></div>;
 }
 
-/* ── PARTS MODAL ── */
 function PartsModal({ticket,onSave,onClose}){
   const [parts,setParts]=useState(ticket.parts||[]);
   const [newPart,setNewPart]=useState({name:"",qty:1,cost:"",status:"ordered"});
@@ -4027,26 +4095,36 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
       alert("A client sign-off is required before closing this ticket. Please use the ✍ Client Sign-Off button in the Actions tab.");
       return;
     }
-    if(NOTIFY_STATUSES.includes(newStatus)){
-      setStatusModal({ticket,newStatus});
-    } else {
-      onUpdate(ticket.ref,{status:newStatus});
-    }
+    // Every status change goes through the modal so the notification is always the user's choice.
+    setStatusModal({ticket,newStatus});
   };
 
-  const confirmStatusUpdate=async(statement)=>{
+  const confirmStatusUpdate=async(statement,opt)=>{
     const {ticket,newStatus}=statusModal;
-    const channels=Array.isArray(ticket.channels)&&ticket.channels.length?ticket.channels:["whatsapp"];
+    const notify=!!opt?.notify;
+    const channels=opt?.channels||{whatsapp:false,email:false};
+    const statusLabel=ST[newStatus]?.l||newStatus;
     await onUpdate(ticket.ref,{status:newStatus});
-    if(statement.trim()) await onAddNote(ticket.ref,`[Status → ${ST[newStatus]?.l}] ${statement}`,"engineer-note","");
-    try{await sendSysMsg(ticket.ref,`Status updated to "${ST[newStatus]?.l}" by ${activeEngineer}${statement?` · ${statement.slice(0,80)}`:""}`)}catch(e){}
-    if(NOTIFY_STATUSES.includes(newStatus)){
-      const result=await notifyClient({ticket,newStatus,statement,actor:{name:activeEngineer,email:adminUser?.email},showToast});
+    // A statement that is sent to the client is an engineer note (shown on the client job card);
+    // otherwise it stays an internal note.
+    if(statement.trim()) await onAddNote(ticket.ref,`[Status → ${statusLabel}] ${statement}`,notify?"engineer-note":"note","");
+    try{await sendSysMsg(ticket.ref,`Status updated to "${statusLabel}" by ${activeEngineer}${statement?` · ${statement.slice(0,80)}`:""}`)}catch(e){}
+    let detail="No client notification sent";
+    if(notify){
+      const result=await notifyClient({ticket,newStatus,statement,channels,actor:{name:activeEngineer,email:adminUser?.email},showToast});
+      const parts=[];
+      if(result.whatsapp==="opened")parts.push("WhatsApp opened");
+      if(result.whatsapp==="failed")parts.push("WhatsApp failed");
+      if(result.email==="sent")parts.push("Email sent");
+      if(result.email==="failed")parts.push("Email failed");
+      detail=parts.length?parts.join(", "):"No channel could be used";
       if(result.email==="sent"&&result.whatsapp==="opened")showToast("Client notified via WhatsApp + Email ✓");
       else if(result.email==="sent")showToast("Client notified via Email ✓");
       else if(result.whatsapp==="opened")showToast("WhatsApp opened — send the message to complete ✓");
-      else if(channels.includes("email")&&!ticket.email)showToast("Status saved; client email is missing","error");
+    } else {
+      showToast("Status saved — client not notified");
     }
+    try{await fsAppendTimeline(ticket.ref,{type:"notify",title:notify?`Client notified: ${statusLabel}`:`Client not notified: ${statusLabel}`,detail,actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorName:adminUser?.email||activeEngineer,actorRole:role});}catch(e){console.warn("Notification log not recorded",e);}
     setStatusModal(null);
   };
 
@@ -4364,7 +4442,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
                       <div style={{marginBottom:16}}>
                         <div style={{fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8}}>Update Status</div>
                         <div style={{fontSize:11,color:"var(--text3)",marginBottom:6}}>
-                          <span style={{color:AC,fontWeight:600}}>★ Marked statuses notify the client via WhatsApp</span>
+                          <span style={{color:AC,fontWeight:600}}>★ You choose whether to notify the client (WhatsApp and/or Email) on every status change</span>
                         </div>
                         <div style={{display:"flex",gap:5,flexWrap:"wrap"}}>
                           {Object.entries(ST).map(([k,v])=>(
@@ -4375,7 +4453,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
                             </button>
                           ))}
                         </div>
-                        <div style={{fontSize:10,color:"var(--text4)",marginTop:6}}>● Green dot = client notification sent</div>
+                        <div style={{fontSize:10,color:"var(--text4)",marginTop:6}}>● Green dot = notification is ticked by default for this status</div>
                       </div>
                       <div className="divider"/>
                       <div style={{marginBottom:16}}>

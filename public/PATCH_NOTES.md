@@ -25,3 +25,12 @@
 - Send: WhatsApp (phone share sheet, or PDF download + opens the chat to attach) and Email (PDF uploaded to `tickets/{ref}/emailAttachments/` and sent through `send-ticket-email`).
 - Deploy: copy `public/admin.html` and `public/jobcard.js`; the Netlify email function and storage rules are unchanged.
 - Actions recorded before this change have no role stored, so they show as "Team" (or "Engineer" for engineer notes).
+
+# Optional client notifications (2026-12-09)
+- Every status change now opens the Update Status dialog, with a **Notify the client** tick box.
+  It is ticked by default only for the statuses in `NOTIFY_STATUSES`; untick it to save without contacting the client.
+- **WhatsApp** and **Email** are separate tick boxes (defaults come from the ticket's channels; a channel is disabled when the ticket has no phone/email).
+- Saving without notifying makes the statement an internal note; notifying makes it an engineer note (shown on the client job card).
+- Email notifications are now proper HTML (previously the WhatsApp text with `*` markers was sent as the email body).
+- Each status change logs a timeline event ("Client notified" / "Client not notified" and the channels used). It appears on the internal job card only.
+- WhatsApp opens a pre-filled chat; you still press send there.
