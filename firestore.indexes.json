@@ -1,0 +1,15 @@
+{
+  "indexes": [
+    { "collectionGroup": "jobcards", "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "engineer.uid", "order": "ASCENDING" },
+        { "fieldPath": "completionDate", "order": "DESCENDING" }
+      ]},
+    { "collectionGroup": "jobcards", "queryScope": "COLLECTION",
+      "fields": [
+        { "fieldPath": "customer.email", "order": "ASCENDING" },
+        { "fieldPath": "completionDate", "order": "DESCENDING" }
+      ]}
+  ],
+  "fieldOverrides": []
+}

@@ -36,7 +36,7 @@ assert(ops.includes("collection(db, 'users')"), 'Management service does not sub
 assert(ops.includes("collection(db, 'customers')"), 'Management service does not subscribe to customers.');
 assert(ops.includes("collection(db, 'auditLogs')"), 'Management service does not subscribe to audit logs.');
 assert(ops.includes('writeBatch(db)'), 'Management ticket/job mutations must use a batch with audit logging.');
-assert(rules.includes("request.resource.data.action in ['ticket.updated','job.updated','asset.created','asset.updated','asset.deleted']"), 'Audit log writes are not constrained to approved manager mutations.');
+assert(rules.includes("request.resource.data.action in ['ticket.updated','job.updated','jobcard.generated','jobcard.updated','asset.created','asset.updated','asset.deleted']"), 'Audit log writes are not constrained to approved manager mutations.');
 assert(rules.includes("request.resource.data.actorUid == request.auth.uid"), 'Audit logs do not bind the actor to the authenticated manager.');
 assert(!ops.includes("'in_progress'") && !ops.includes("'awaiting_authorisation'"), 'Management status aliases must use the canonical hyphenated status set.');
 assert(ops.includes("/.netlify/functions/create-job"), 'Management job creation must use the trusted create-job function.');

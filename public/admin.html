@@ -1117,6 +1117,54 @@ The ${CFG.bizName} Team
   const w = window.open("", "_blank", "width=900,height=700");
   if(w){ w.opener = null; w.document.write(html); w.document.close(); }
 }
+async function saveSharedJobCard(ticket, actor={}){
+  const ticketId=String(ticket.ref||ticket.ticketNumber||'').trim();
+  if(!ticketId) throw new Error('Ticket reference is missing.');
+  const jobId=`jobcard_${ticketId}`;
+  const jobRef=db.collection('jobs').doc(jobId);
+  const ticketRef=tDoc(ticketId);
+  const counterRef=db.collection('meta').doc('counters');
+  let result={jobNumber:'',revision:1,created:false};
+  await db.runTransaction(async tx=>{
+    const [jobSnap,ticketSnap]=await Promise.all([tx.get(jobRef),tx.get(ticketRef)]);
+    if(!ticketSnap.exists) throw new Error('Ticket no longer exists.');
+    const live=ticketSnap.data()||{};
+    const now=new Date().toISOString();
+    const existing=jobSnap.exists?jobSnap.data():null;
+    let jobNumber=existing?.jobNumber||'';
+    if(!existing){
+      const counterSnap=await tx.get(counterRef);
+      const year=String(new Date().getFullYear());
+      const counters=counterSnap.exists?(counterSnap.data().jobCardSequenceByYear||{}):{};
+      const next=(Number(counters[year])||0)+1;
+      jobNumber=`JC-${year}-${String(next).padStart(4,'0')}`;
+      tx.set(counterRef,{jobCardSequenceByYear:{...counters,[year]:next},updatedAt:firebase.firestore.FieldValue.serverTimestamp()},{merge:true});
+    }
+    const revision=Number(existing?.revision||0)+1;
+    const visibleNotes=[...(live.notes||[]),...(live.timeline||[])].filter(n=>n&&(n.visibility==='customer'||n.type==='customer-visible')&&n.internal!==true);
+    const record={
+      type:'job-card',ticketId,ticketRef:live.ref||ticketId,jobNumber,revision,
+      customerId:live.customerId||live.requesterUid||null,
+      customer:{customerId:live.customerId||live.requesterUid||null,name:live.clientName||live.name||live.company||'',company:live.company||'',email:live.email||'',phone:live.phone||'',address:live.address||''},
+      customerName:live.company||live.clientName||live.name||'',customerEmail:live.email||'',customerPhone:live.phone||'',
+      ticketInformation:{issueTitle:live.issueTitle||'',issueDetail:live.issueDetail||live.problemDescription||'',serviceCategory:live.serviceCategoryLabel||live.serviceCategory||'',priority:live.priority||'',status:live.status||'',device:[live.deviceType,live.manufacturer,live.modelNumber||live.model,live.serialNumber].filter(Boolean).join(' · '),siteAddress:live.address||''},
+      workOrder:live.workOrder||null,diagnosis:live.engineerDiagnosis||live.diagnosis||'',workPerformed:live.workPerformed||'',actions:visibleNotes,
+      partsUsed:Array.isArray(live.parts)?live.parts:[],timeSpentMinutes:Number(live.timeSpentMinutes||live.timeTrackedMinutes||0),attachments:Array.isArray(live.attachments)?live.attachments:[],
+      recommendations:live.recommendations||'',outstandingIssues:live.outstandingIssues||'',completionDate:live.resolvedAt||live.completedAt||now,
+      engineer:{uid:live.engineerId||live.assignedEngineerId||null,name:live.engineerName||live.assignedEngineer||actor.email||'Engineer'},
+      customerSignoff:live.clientSignoff||null,status:'completed',source:'legacy-admin-ticket',
+      createdAt:existing?.createdAt||firebase.firestore.FieldValue.serverTimestamp(),updatedAt:firebase.firestore.FieldValue.serverTimestamp(),lastUpdatedBy:actor.uid||null
+    };
+    tx.set(jobRef,record,{merge:true});
+    tx.update(ticketRef,{jobCardId:jobId,jobCardNumber:jobNumber,jobCardRevision:revision,jobCardUpdatedAt:firebase.firestore.FieldValue.serverTimestamp()});
+    tx.set(jobRef.collection('revisions').doc(String(revision).padStart(4,'0')),{revision,action:existing?'updated':'generated',changedBy:actor.uid||null,changedByName:actor.email||'Admin',changedByRole:actor.role||'super_admin',snapshot:record,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+    const auditRef=db.collection('auditLogs').doc();
+    tx.set(auditRef,{action:existing?'jobcard.updated':'jobcard.generated',jobNumber,jobId,ticketId,actor:actor.email||actor.uid||'Admin',actorUid:actor.uid||null,actorRole:actor.role||null,revision,createdAt:firebase.firestore.FieldValue.serverTimestamp()});
+    result={jobNumber,revision,created:!existing};
+  });
+  return result;
+}
+
 function generateJobCard(ticket){
   const svc=serviceLabel(ticket);
   const html=`<!DOCTYPE html>
@@ -1177,7 +1225,11 @@ function generateJobCard(ticket){
 <h2>Problem Description</h2>
 <div class="issue-box">${escapeHtml(ticket.issueTitle||ticket.problemDescription||"—")}<br/>${escapeHtml(ticket.issueDetail||"")}</div>
 <h2>Engineer Findings</h2>
-<div class="findings-box">${(ticket.notes||[]).filter(n=>n.type==="engineer-note"||n.type==="note").map(n=>`[${new Date(n.at).toLocaleDateString("en-ZA")}] ${escapeHtml(n.txt)}`).join("<br/>") || "[ To be completed by engineer ]"}</div>
+<div class="findings-box">${(ticket.notes||[]).filter(n=>(n.visibility==="customer"||n.type==="customer-visible")&&n.internal!==true).map(n=>`[${new Date(n.at).toLocaleDateString("en-ZA")}] ${escapeHtml(n.txt)}`).join("<br/>") || "No customer-visible action notes recorded."}</div>
+<h2>Diagnosis &amp; Work Performed</h2>
+<div class="findings-box"><strong>Diagnosis</strong><br/>${escapeHtml(ticket.engineerDiagnosis||ticket.diagnosis||"—")}<br/><br/><strong>Work performed</strong><br/>${escapeHtml(ticket.workPerformed||"—")}</div>
+<h2>Recommendations &amp; Outstanding Issues</h2>
+<div class="issue-box"><strong>Recommendations</strong><br/>${escapeHtml(ticket.recommendations||"—")}<br/><br/><strong>Outstanding issues</strong><br/>${escapeHtml(ticket.outstandingIssues||"—")}</div>
 <h2>Parts &amp; Labour</h2>
 <table class="parts-table">
   <tr><th>Item / Part</th><th>Qty</th><th>Unit Cost (R)</th><th>Total (R)</th></tr>
@@ -1190,7 +1242,7 @@ function generateJobCard(ticket){
 <div class="grid">
   <div class="row"><div class="key">Date Logged</div><div class="val">${ticket.createdAt?new Date(ticket.createdAt).toLocaleString("en-ZA"):"—"}</div></div>
   <div class="row"><div class="key">Assigned Engineer</div><div class="val">${escapeHtml(ticket.assignedEngineer||"Unassigned")}</div></div>
-  <div class="row"><div class="key">Date Resolved</div><div class="val">_________________________</div></div>
+  <div class="row"><div class="key">Date Resolved</div><div class="val">${ticket.resolvedAt?new Date(ticket.resolvedAt).toLocaleString("en-ZA"):"—"}</div></div>
   <div class="row"><div class="key">Job Card Printed</div><div class="val">${new Date().toLocaleString("en-ZA")}</div></div>
 </div>
 <div class="sig-section">
@@ -3489,8 +3541,11 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
   const [note,setNote]=useState(""); const [eqRef,setEqRef]=useState("");
   const [saving,setSaving]=useState(false);
   const [activeTab,setActiveTab]=useState("tickets");
+  const [sharedJobCards,setSharedJobCards]=useState([]);
+  const [jobCardBusy,setJobCardBusy]=useState(false);
   const [slaTick,setSlaTick]=useState(Date.now());
   useEffect(()=>{const id=setInterval(()=>setSlaTick(Date.now()),30000);return()=>clearInterval(id);},[]);
+  useEffect(()=>{if(!authed||!(isSuperAdmin||["operations_manager","service_manager","dispatcher"].includes(role)))return;const unsub=db.collection("jobs").orderBy("updatedAt","desc").limit(500).onSnapshot(snap=>setSharedJobCards(snap.docs.map(d=>({id:d.id,...deTs(d.data())}))),err=>console.warn("Job card register unavailable",err));return()=>unsub();},[authed]);
   const [detailTab,setDetailTab]=useState("overview");
 
   const [activeEngineer,setActiveEngineer]=useState("Unassigned");
@@ -3895,6 +3950,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
           <div className="nav-section">
             <div className="nav-label">Tickets</div>
             <button className={`nav-item${activeTab==="tickets"?" active":""}`} onClick={()=>setActiveTab("tickets")}><span className="ni">🎫</span>All Tickets{tickets.length>0&&<span className="badge">{tickets.length}</span>}</button>
+            {(isSuperAdmin||["operations_manager","service_manager","dispatcher"].includes(role))&&<button className={`nav-item${activeTab==="jobcards"?" active":""}`} onClick={()=>setActiveTab("jobcards")}><span className="ni">🧰</span>Job Cards{sharedJobCards.length>0&&<span className="badge">{sharedJobCards.length}</span>}</button>}
             {canAny(role,"customers.read")&&<button className={`nav-item${activeTab==="customers"?" active":""}`} onClick={()=>setActiveTab("customers")}><span className="ni">👤</span>Customers</button>}
             {canAny(role,"assets.read")&&<button className={`nav-item${activeTab==="assets"?" active":""}`} onClick={()=>setActiveTab("assets")}><span className="ni">🖥️</span>Assets / CMDB</button>}
             {canAny(role,"sla.read")&&<button className={`nav-item${activeTab==="sla"?" active":""}`} onClick={()=>setActiveTab("sla")}><span className="ni">⏱️</span>SLA Engine</button>}
@@ -3972,8 +4028,8 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
       <div className="content-area">
         <div className="topbar">
           <div className="topbar-left">
-            <div className="topbar-title">{activeTab==="tickets"?"Ticket Manager":activeTab==="customers"?"Customer 360":activeTab==="assets"?"Asset / CMDB":activeTab==="sla"?"SLA Engine":activeTab==="automation"?"Automation Engine":activeTab==="notifications"?"Notification Centre":activeTab==="analytics"?"Service Analytics":activeTab==="team"?"Team & Access":"Log New Ticket"}</div>
-            <div className="topbar-sub">{activeTab==="tickets"?`${filtered.length} result${filtered.length!==1?"s":""}`:activeTab==="customers"?"Customer master · Assets · Service history":activeTab==="assets"?`${assets?.length||0} managed asset${(assets?.length||0)!==1?"s":""}`:activeTab==="sla"?"Priority targets · business clock · breach monitoring":activeTab==="automation"?"Triggers · conditions · actions":activeTab==="notifications"?`${notificationCount} unread operational notification${notificationCount===1?"":"s"}`:activeTab==="analytics"?"CSAT · SLA · Time · Service Quality":activeTab==="team"?"Identity · Roles · Accounts · Access":""}</div>
+            <div className="topbar-title">{activeTab==="tickets"?"Ticket Manager":activeTab==="jobcards"?"Job Cards":activeTab==="customers"?"Customer 360":activeTab==="assets"?"Asset / CMDB":activeTab==="sla"?"SLA Engine":activeTab==="automation"?"Automation Engine":activeTab==="notifications"?"Notification Centre":activeTab==="analytics"?"Service Analytics":activeTab==="team"?"Team & Access":"Log New Ticket"}</div>
+            <div className="topbar-sub">{activeTab==="tickets"?`${filtered.length} result${filtered.length!==1?"s":""}`:activeTab==="jobcards"?`${sharedJobCards.length} job card${sharedJobCards.length===1?"":"s"}`:activeTab==="customers"?"Customer master · Assets · Service history":activeTab==="assets"?`${assets?.length||0} managed asset${(assets?.length||0)!==1?"s":""}`:activeTab==="sla"?"Priority targets · business clock · breach monitoring":activeTab==="automation"?"Triggers · conditions · actions":activeTab==="notifications"?`${notificationCount} unread operational notification${notificationCount===1?"":"s"}`:activeTab==="analytics"?"CSAT · SLA · Time · Service Quality":activeTab==="team"?"Identity · Roles · Accounts · Access":""}</div>
           </div>
           <div className="topbar-right">
             {overdueCount>0&&<span style={{background:"rgba(239,68,68,0.1)",border:"1px solid rgba(239,68,68,0.3)",color:"#F87171",fontSize:11,fontWeight:700,padding:"4px 10px",borderRadius:6,animation:"blink 1.5s infinite"}}>⚠️ {overdueCount} SLA Breach{overdueCount>1?"es":""}</span>}
@@ -4018,6 +4074,13 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
           }}/>
         )}
 
+        {activeTab==="jobcards"&&<div className="page-content">
+          <div className="section-head"><div className="section-num">JC</div><div><div className="section-title">Job Cards Register</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>Shared service records · Engineer, Management and Customer portals</div></div><div style={{marginLeft:"auto",fontSize:11,color:"var(--text3)"}}>{sharedJobCards.length} records</div></div>
+          <div className="card"><div className="card-body" style={{overflowX:"auto"}}>
+            {sharedJobCards.length===0?<div style={{padding:24,textAlign:"center",color:"var(--text3)"}}>No job cards have been generated yet. Open a resolved ticket and choose Generate / View Job Card.</div>:
+            <table className="data-table"><thead><tr><th>Job Card</th><th>Ticket</th><th>Customer</th><th>Engineer</th><th>Completed</th><th>Revision</th><th>Actions</th></tr></thead><tbody>{sharedJobCards.map(job=><tr key={job.id}><td className="mono" style={{color:AC,fontWeight:700}}>{job.jobNumber||job.id}</td><td>{job.ticketRef||job.ticketId||'—'}</td><td>{job.customerName||job.customer?.name||'—'}</td><td>{job.engineer?.name||'—'}</td><td>{job.completionDate?new Date(job.completionDate).toLocaleDateString('en-ZA'):'—'}</td><td>{job.revision||1}</td><td><button className="btn btn-secondary btn-sm" onClick={()=>{const ticket=tickets.find(t=>String(t.ref)===String(job.ticketId||job.ticketRef))||{};generateJobCard({...ticket,ref:job.ticketRef||ticket.ref||job.ticketId,clientName:job.customer?.name||job.customerName||ticket.clientName,company:job.customer?.company||ticket.company,phone:job.customer?.phone||job.customerPhone||ticket.phone,email:job.customer?.email||job.customerEmail||ticket.email,issueTitle:job.ticketInformation?.issueTitle||ticket.issueTitle,issueDetail:job.ticketInformation?.issueDetail||ticket.issueDetail,deviceType:job.ticketInformation?.device||ticket.deviceType,engineerDiagnosis:job.diagnosis,workPerformed:job.workPerformed,recommendations:job.recommendations,outstandingIssues:job.outstandingIssues,parts:job.partsUsed||[],clientSignoff:job.customerSignoff,status:'resolved',assignedEngineer:job.engineer?.name||ticket.assignedEngineer,resolvedAt:job.completionDate,createdAt:ticket.createdAt});}}>Open / Print</button></td></tr>)}</tbody></table>}
+          </div></div>
+        </div>}
         {activeTab==="customers"&&<Customer360 tickets={tickets} role={role} showToast={showToast}/>}
         {activeTab==="assets"&&<AssetCMDB assets={assets||[]} tickets={tickets} role={role} adminUser={adminUser} customers={buildCustomer360(tickets)} engineerOptions={teamEngineers.map(e=>e.name)} showToast={showToast} assetDbError={assetDbError}/>} 
        {activeTab==="team"&&isSuperAdmin&&<TeamAccess adminUser={adminUser} showToast={showToast} onEngineersChanged={setTeamEngineers}/>}
@@ -4288,6 +4351,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
 
   {detailTab === "actions" && (
   <div className="detail-body">
+    {(isSuperAdmin||['operations_manager','service_manager','dispatcher'].includes(role))&&(['resolved','closed','awaiting-signoff'].includes(String(tk.status||'').toLowerCase())||tk.workCompleted===true)&&<div style={{border:'1px solid rgba(0,200,150,.35)',background:'rgba(0,200,150,.07)',borderRadius:10,padding:12,marginBottom:14}}><div style={{fontSize:10,fontWeight:800,color:AC,textTransform:'uppercase',letterSpacing:'.08em',marginBottom:8}}>Service completion record</div><div style={{display:'flex',gap:8,alignItems:'center',flexWrap:'wrap'}}>{tk.jobCardNumber&&<strong className="mono" style={{color:AC}}>{tk.jobCardNumber}</strong>}<button className="btn btn-primary btn-sm" disabled={jobCardBusy} onClick={async()=>{setJobCardBusy(true);try{const saved=await saveSharedJobCard(tk,{uid:adminUser?.uid,email:adminUser?.email,role});showToast(`${saved.created?'Generated':'Updated'} ${saved.jobNumber} · Revision ${saved.revision}`);const refreshed={...tk,jobCardNumber:saved.jobNumber};generateJobCard(refreshed);}catch(error){showToast(error.message||'Unable to generate job card.');}finally{setJobCardBusy(false);}}}>{jobCardBusy?'Saving…':tk.jobCardNumber?'View / Update Job Card':'Generate Job Card'}</button></div><div style={{fontSize:10,color:'var(--text3)',marginTop:7}}>Creates a shared, revision-tracked record and opens the printable job card.</div></div>}
     {/* WhatsApp Smart Sync */}
     <div style={{marginBottom:16}}>
       <div style={{fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:10}}>
