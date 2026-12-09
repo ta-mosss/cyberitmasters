@@ -157,8 +157,10 @@ textarea.field-input{resize:vertical;min-height:88px;line-height:1.6;}
 .detail-val{font-size:12px;color:var(--text2);flex:1;}
 
 /* ── DETAIL TABS ── */
-.detail-tabs{display:flex;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;}
-.detail-tab{flex:1;padding:10px 8px;font-size:11px;font-weight:700;color:var(--text3);cursor:pointer;border:none;background:transparent;font-family:inherit;transition:all 0.15s;border-bottom:2px solid transparent;margin-bottom:-1px;letter-spacing:0.02em;text-transform:uppercase;}
+.detail-tabs{display:flex;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;}
+.detail-tabs::-webkit-scrollbar{height:4px;}
+.detail-tabs::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px;}
+.detail-tab{flex:0 0 auto;white-space:nowrap;padding:10px 8px;font-size:11px;font-weight:700;color:var(--text3);cursor:pointer;border:none;background:transparent;font-family:inherit;transition:all 0.15s;border-bottom:2px solid transparent;margin-bottom:-1px;letter-spacing:0.02em;text-transform:uppercase;}
 .detail-tab.active{color:#00C896;border-bottom-color:#00C896;background:transparent;}
 .detail-tab:hover:not(.active){color:var(--text2);background:var(--bg3);}
 .detail-tab-badge{background:#EF4444;color:#fff;font-size:9px;font-weight:700;padding:1px 5px;border-radius:8px;margin-left:4px;font-family:'IBM Plex Mono',monospace;vertical-align:middle;}
@@ -3559,8 +3561,21 @@ function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
       const name=CITMJobCard.fileName(ticket,"client");
       const blob=doc.output("blob");
       const path=`tickets/${ticket.ref}/emailAttachments/${Date.now()}_${Math.random().toString(36).slice(2,8)}_${name}`;
-      const snap=await storage.ref(path).put(blob,{contentType:"application/pdf"});
-      const url=await snap.ref.getDownloadURL();
+      let url;
+      try{
+        const snap=await storage.ref(path).put(blob,{contentType:"application/pdf"});
+        url=await snap.ref.getDownloadURL();
+      }catch(upErr){
+        // Firebase Storage is unavailable (bucket/CORS/rules). Don't lose the job: hand the PDF to the user
+        // and open their mail app pre-filled so they can attach it.
+        console.error("Job card upload failed",upErr);
+        doc.save(name);
+        const plain=`Hello ${ticket.clientName||ticket.name||""},\n\nPlease find attached the job card for your ticket ${ticket.ref}.\n\nPlease quote ${ticket.ref} in any future communication.\n\nKind regards,\n${CFG.bizName}`;
+        window.location.href=`mailto:${encodeURIComponent(to)}?subject=${encodeURIComponent(CITMJobCard.emailSubject(ticket))}&body=${encodeURIComponent(plain)}`;
+        showToast("Server email unavailable (Storage error). PDF downloaded and your email app opened. Attach the PDF and send.","error");
+        setBusy("");
+        return;
+      }
       const idToken=auth.currentUser?await auth.currentUser.getIdToken(true):null;
       if(!idToken) throw new Error("Your staff session has expired. Please sign in again.");
       const res=await fetch(`${CFG.functionsBase}/.netlify/functions/send-ticket-email`,{
@@ -3591,15 +3606,13 @@ function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
   };
   const lbl={fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8};
   return <div className="detail-body">
-    <div style={{display:"flex",alignItems:"center",justifyContent:"space-between",gap:10,flexWrap:"wrap",marginBottom:14}}>
-      <div>
-        <div style={{fontSize:14,fontWeight:800,color:"var(--text)"}}>Job Card · {ticket.ref}</div>
-        <div style={{fontSize:10,color:"var(--text3)",marginTop:3}}>Customer, ticket and everything actioned by Engineering, Sales, Management and Support</div>
-      </div>
-      <div style={{display:"flex",gap:6}}>
-        <button className={`btn btn-sm ${audience==="client"?"btn-primary":"btn-secondary"}`} onClick={()=>setAudience("client")}>Client copy</button>
-        <button className={`btn btn-sm ${audience==="internal"?"btn-primary":"btn-secondary"}`} onClick={()=>setAudience("internal")}>Internal copy</button>
-      </div>
+    <div style={{marginBottom:12}}>
+      <div style={{fontSize:14,fontWeight:800,color:"var(--text)"}}>Job Card · {ticket.ref}</div>
+      <div style={{fontSize:10,color:"var(--text3)",marginTop:3,lineHeight:1.5}}>Customer, ticket and everything actioned by Engineering, Sales, Management and Support</div>
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:10}}>
+      <button className={`btn btn-sm ${audience==="client"?"btn-primary":"btn-secondary"}`} style={{justifyContent:"center"}} onClick={()=>setAudience("client")}>Client copy</button>
+      <button className={`btn btn-sm ${audience==="internal"?"btn-primary":"btn-secondary"}`} style={{justifyContent:"center"}} onClick={()=>setAudience("internal")}>Internal copy</button>
     </div>
 
     <div style={{fontSize:10,color:"var(--text3)",marginBottom:12}}>
@@ -3609,7 +3622,7 @@ function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
     </div>
 
     <div style={lbl}>Customer & ticket</div>
-    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:"0 16px",marginBottom:8}}>
+    <div style={{marginBottom:8}}>
       {[["Client",ticket.clientName||ticket.name],["Company",ticket.company],["Phone",ticket.phone],["Email",ticket.email],
         ["Service",meta.serviceLabel],["Priority",ticket.priority],["Status",meta.statusLabel],["Engineer",ticket.assignedEngineer||"Unassigned"]
       ].map(([l,v])=><div key={l} className="detail-row"><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}
@@ -3647,19 +3660,21 @@ function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
 
     <div className="divider"/>
     <div style={lbl}>Download or send</div>
-    <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:10}}>
-      <button className="btn btn-pdf btn-sm" onClick={()=>download("client")}>📄 Download client PDF</button>
-      <button className="btn btn-secondary btn-sm" onClick={()=>download("internal")}>🔒 Download internal PDF</button>
+    <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:14}}>
+      <button className="btn btn-pdf btn-sm" style={{justifyContent:"center",padding:"8px 6px"}} onClick={()=>download("client")}>📄 Client PDF</button>
+      <button className="btn btn-secondary btn-sm" style={{justifyContent:"center",padding:"8px 6px"}} onClick={()=>download("internal")}>🔒 Internal PDF</button>
     </div>
-    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center",marginBottom:6}}>
-      <button className="btn btn-wa btn-sm" onClick={sendWhatsApp} disabled={busy!==""||!ticket.phone}>{busy==="wa"?"Preparing…":"💬 Send via WhatsApp"}</button>
-      <span style={{fontSize:10,color:"var(--text3)"}}>{ticket.phone?`To ${ticket.phone}. On phones the PDF is shared straight into WhatsApp; on a computer it downloads and opens the chat so you can attach it.`:"No phone number on this ticket."}</span>
+    <div style={{background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:12,marginBottom:10}}>
+      <div style={{fontSize:11,fontWeight:700,color:"var(--text)",marginBottom:6}}>💬 WhatsApp</div>
+      <div style={{fontSize:10,color:"var(--text3)",lineHeight:1.5,marginBottom:8}}>{ticket.phone?`To ${ticket.phone}. On a phone the PDF goes straight into WhatsApp; on a computer it downloads and opens the chat so you can attach it.`:"No phone number on this ticket."}</div>
+      <button className="btn btn-wa btn-sm" style={{width:"100%",justifyContent:"center"}} onClick={sendWhatsApp} disabled={busy!==""||!ticket.phone}>{busy==="wa"?"Preparing…":"Send via WhatsApp"}</button>
     </div>
-    <div style={{display:"flex",gap:8,flexWrap:"wrap",alignItems:"center"}}>
-      <input className="field-input" style={{flex:1,minWidth:200,fontSize:12}} type="email" value={emailTo} onChange={e=>setEmailTo(e.target.value)} placeholder="client@example.com"/>
-      <button className="btn btn-email btn-sm" onClick={sendEmail} disabled={busy!==""}>{busy==="email"?"Sending…":"✉️ Send via Email"}</button>
+    <div style={{background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:12}}>
+      <div style={{fontSize:11,fontWeight:700,color:"var(--text)",marginBottom:6}}>✉️ Email</div>
+      <input className="field-input" style={{width:"100%",fontSize:12,marginBottom:8}} type="email" value={emailTo} onChange={e=>setEmailTo(e.target.value)} placeholder="client@example.com"/>
+      <button className="btn btn-email btn-sm" style={{width:"100%",justifyContent:"center"}} onClick={sendEmail} disabled={busy!==""}>{busy==="email"?"Sending…":"Send via Email"}</button>
     </div>
-    <div style={{fontSize:10,color:"var(--text4)",marginTop:6}}>WhatsApp and email always send the client copy.</div>
+    <div style={{fontSize:10,color:"var(--text4)",marginTop:8}}>WhatsApp and email always send the client copy.</div>
   </div>;
 }
 
@@ -4339,7 +4354,7 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
                     <button className={`detail-tab${detailTab==="actions"?" active":""}`} onClick={()=>setDetailTab("actions")}>
                       ⚡ Actions
                     </button>
-                    <button className={`detail-tab${detailTab==="jobcard"?" active":""}`} onClick={()=>setDetailTab("jobcard")}>
+                    <button className={`detail-tab${detailTab==="jobcard"?" active":""}`} onClick={e=>{setDetailTab("jobcard");e.currentTarget.scrollIntoView({inline:"nearest",block:"nearest"});}}>
                       📄 Job Card
                     </button>
                   </div>
