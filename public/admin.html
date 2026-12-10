@@ -157,6 +157,10 @@ textarea.field-input{resize:vertical;min-height:88px;line-height:1.6;}
 .detail-val{font-size:12px;color:var(--text2);flex:1;}
 
 /* ── DETAIL TABS ── */
+.data-table{width:100%;border-collapse:collapse;}
+.data-table th{text-align:left;font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--text4);padding:9px 10px;border-bottom:1px solid var(--border);white-space:nowrap;font-weight:700;}
+.data-table td{padding:9px 10px;border-bottom:1px solid var(--border);font-size:11px;color:var(--text2);vertical-align:middle;}
+.data-table tr:hover td{background:var(--bg3);}
 .detail-tabs{display:flex;border-bottom:1px solid var(--border);background:var(--bg2);flex-shrink:0;overflow-x:auto;overflow-y:hidden;scrollbar-width:thin;}
 .detail-tabs::-webkit-scrollbar{height:4px;}
 .detail-tabs::-webkit-scrollbar-thumb{background:var(--border2);border-radius:4px;}
@@ -1284,8 +1288,237 @@ function makeCustomerId(form){const key=[form.company,form.clientName||form.name
 function makeContactId(form){const key=[form.email,form.phone,form.clientName||form.name].map(normaliseIdentity).filter(Boolean).join("|");return key?`con_${cimopHash(key)}`:"";}
 function makeSiteId(form){const key=[form.company,form.address].map(normaliseIdentity).filter(Boolean).join("|");return key?`site_${cimopHash(key)}`:"";}
 function makeAssetId(form){const key=[form.serialNumber,form.manufacturer,form.modelNumber,form.deviceType].map(normaliseIdentity).filter(Boolean).join("|");return key?`ast_${cimopHash(key)}`:"";}
-function buildCustomer360(tickets){const map={};(tickets||[]).forEach(t=>{const customerId=t.customerId||makeCustomerId(t)||`legacy_${cimopHash([t.company,t.clientName||t.name,t.email,t.phone].join("|"))}`;if(!map[customerId])map[customerId]={id:customerId,name:t.clientName||t.name||"Unknown customer",company:t.company||"",email:t.email||"",phone:t.phone||"",address:t.address||"",tickets:[],contacts:{},sites:{},assets:{},contracts:{},services:{},quotes:[],satisfaction:[],timeTrackedMinutes:0,lastActivity:t.createdAt||null};const c=map[customerId];if(t.clientName||t.name)c.name=t.clientName||t.name;["company","email","phone","address"].forEach(k=>{if(!c[k]&&t[k])c[k]=t[k];});c.tickets.push(t);const contactId=t.contactId||makeContactId(t);if(contactId)c.contacts[contactId]={id:contactId,name:t.clientName||t.name||"Contact",email:t.email||"",phone:t.phone||""};const siteId=t.siteId||makeSiteId(t);if(siteId)c.sites[siteId]={id:siteId,address:t.address||""};const assetId=t.assetId||makeAssetId(t);if(assetId)c.assets[assetId]={id:assetId,deviceType:t.deviceType||"",manufacturer:t.manufacturer||"",modelNumber:t.modelNumber||"",serialNumber:t.serialNumber||"",warrantyStatus:t.warrantyStatus||""};if(t.contractId)c.contracts[t.contractId]={id:t.contractId};if(t.serviceType)c.services[t.serviceType]=(c.services[t.serviceType]||0)+1;if(t.quotationRef)c.quotes.push({ref:t.quotationRef,status:t.status||""});if(t.serviceRating)c.satisfaction.push(Number(t.serviceRating));c.timeTrackedMinutes+=Number(t.timeTrackedMinutes||0);if(!c.lastActivity||new Date(t.updatedAt||t.createdAt||0)>new Date(c.lastActivity))c.lastActivity=t.updatedAt||t.createdAt;});return Object.values(map).sort((a,b)=>new Date(b.lastActivity||0)-new Date(a.lastActivity||0));}
-function Customer360({tickets,role,showToast}){const [query,setQuery]=useState("");const [selectedId,setSelectedId]=useState(null);const customers=useMemo(()=>buildCustomer360(tickets),[tickets]);const allowed=canAny(role,"customers.read");const filtered=useMemo(()=>{const q=query.trim().toLowerCase();if(!q)return customers;return customers.filter(c=>[c.id,c.name,c.company,c.email,c.phone,c.address].join(" ").toLowerCase().includes(q));},[customers,query]);const selected=customers.find(c=>c.id===selectedId)||filtered[0]||null;useEffect(()=>{if(selected&&!selectedId)setSelectedId(selected.id);},[selected,selectedId]);if(!allowed)return <div className="page-content"><div className="card" style={{padding:28,textAlign:"center"}}><div style={{fontSize:32}}>🔒</div><div style={{fontWeight:700,color:"var(--text)",marginTop:8}}>Customer access restricted</div><div style={{fontSize:12,color:"var(--text3)",marginTop:5}}>Your role does not have customers.read permission.</div></div></div>;const openCount=c=>c.tickets.filter(t=>!['closed','resolved'].includes(t.status)).length;const avgRating=c=>c.satisfaction.length?(c.satisfaction.reduce((a,b)=>a+b,0)/c.satisfaction.length).toFixed(1):"—";return <div className="page-content"><div className="section-head"><div className="section-num">360</div><div><div className="section-title">Customer 360</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>One customer view across tickets, contacts, sites, assets and service history</div></div><div style={{marginLeft:"auto",fontSize:11,color:"var(--text3)"}}>{customers.length} customer(s)</div></div><div className="card" style={{marginBottom:14}}><div className="card-header"><div><div className="card-title">Customer master view</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>Stage 2 v1 derives the master record from ticket-linked identity fields. No new customer collection is required yet.</div></div></div><div className="card-body" style={{display:"flex",gap:8,flexWrap:"wrap"}}>{[["customers/{customerId}","Customer identity"],["contacts/{contactId}","People / contacts"],["sites/{siteId}","Locations"],["assets/{assetId}","Managed assets"],["contracts/{contractId}","Contracts"],["tickets/{ticketId}","Service history"]].map(([k,v])=><div key={k} className="rbac-permission"><strong className="mono">{k}</strong><span>· {v}</span></div>)}</div></div><div style={{display:"grid",gridTemplateColumns:"minmax(260px,0.85fr) minmax(0,1.7fr)",gap:14,alignItems:"start"}}><div className="card"><div className="card-header"><div className="card-title">Customers</div><div style={{fontSize:10,color:"var(--text4)"}}>{filtered.length}</div></div><div style={{padding:"10px 12px",borderBottom:"1px solid var(--border)"}}><input className="field-input" placeholder="Search customer, company, email, phone…" value={query} onChange={e=>setQuery(e.target.value)}/></div><div style={{maxHeight:560,overflowY:"auto"}}>{filtered.length===0?<div style={{padding:24,color:"var(--text3)",fontSize:12}}>No customer records found from the current ticket dataset.</div>:filtered.map(c=><button key={c.id} onClick={()=>setSelectedId(c.id)} style={{display:"block",width:"100%",textAlign:"left",border:0,borderBottom:"1px solid var(--border)",background:selected?.id===c.id?"var(--bg3)":"transparent",padding:"12px 14px",cursor:"pointer",fontFamily:"inherit"}}><div style={{fontWeight:700,color:"var(--text)",fontSize:13}}>{c.name}</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>{c.company||c.email||c.phone||"—"}</div><div style={{display:"flex",gap:8,marginTop:7,fontSize:10}}><span style={{color:AC}}>{c.tickets.length} tickets</span><span style={{color:openCount(c)>0?"#F59E0B":"var(--text4)"}}>{openCount(c)} open</span></div></button>)}</div></div>{selected?<div className="card"><div className="card-header"><div><div className="card-title">{selected.name}</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>{selected.company||"Individual customer"} · <span className="mono">{selected.id}</span></div></div><button className="btn btn-secondary btn-sm" onClick={()=>showToast("Customer 360 is live from ticket-linked data ✓")}>↻ Refresh</button></div><div className="card-body"><div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:8,marginBottom:16}}>{[["Tickets",selected.tickets.length],["Open",openCount(selected)],["Assets",Object.keys(selected.assets).length],["CSAT",avgRating(selected)]].map(([l,v])=><div key={l} style={{background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:"10px 12px"}}><div style={{fontSize:9,color:"var(--text4)",textTransform:"uppercase",fontWeight:700}}>{l}</div><div style={{fontSize:18,fontWeight:800,color:"var(--text)",marginTop:3}}>{v}</div></div>)}</div><div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}><div><div className="mini-section-title">Contact</div>{[["Name",selected.name],["Company",selected.company],["Email",selected.email],["Phone",selected.phone]].map(([l,v])=><div className="detail-row" key={l}><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}</div><div><div className="mini-section-title">Relationship</div>{[["Customer ID",selected.id],["Sites",Object.keys(selected.sites).length],["Contacts",Object.keys(selected.contacts).length],["Tracked time",`${Math.floor(selected.timeTrackedMinutes/60)}h ${selected.timeTrackedMinutes%60}m`]].map(([l,v])=><div className="detail-row" key={l}><div className="detail-key">{l}</div><div className="detail-val">{v}</div></div>)}</div></div><div className="divider"/><div className="mini-section-title">Managed assets</div>{Object.values(selected.assets).length===0?<div style={{fontSize:11,color:"var(--text3)",padding:"8px 0"}}>No asset identity captured yet.</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>{Object.values(selected.assets).map(a=><div key={a.id} style={{border:"1px solid var(--border)",borderRadius:8,padding:10,background:"var(--bg)"}}><div style={{fontWeight:700,fontSize:12,color:"var(--text)"}}>{[a.manufacturer,a.modelNumber].filter(Boolean).join(" ")||a.deviceType||"Asset"}</div><div style={{fontSize:10,color:"var(--text3)",marginTop:3}}>{a.serialNumber?`S/N ${a.serialNumber}`:"No serial captured"}{a.warrantyStatus?` · ${a.warrantyStatus}`:""}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:5}}>{a.id}</div></div>)}</div>}<div className="divider"/><div className="mini-section-title">Ticket history</div><div style={{overflowX:"auto"}}><table className="data-table"><thead><tr><th>Ref</th><th>Issue</th><th>Status</th><th>Priority</th><th>Engineer</th><th>Date</th></tr></thead><tbody>{[...selected.tickets].sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0)).map(t=><tr key={t.ref}><td className="mono" style={{color:AC}}>{t.ref}</td><td>{t.issueTitle||t.problemDescription||"—"}</td><td><StatusBadge status={t.status}/></td><td>{t.priority||"—"}</td><td>{t.assignedEngineer||"Unassigned"}</td><td className="mono">{t.createdAt?new Date(t.createdAt).toLocaleDateString("en-ZA"):"—"}</td></tr>)}</tbody></table></div></div></div>:<div className="card" style={{padding:40,textAlign:"center",color:"var(--text3)"}}>Select a customer to open the 360 view.</div>}</div></div>;
+function buildCustomer360Base(tickets){const map={};(tickets||[]).forEach(t=>{const customerId=t.customerId||makeCustomerId(t)||`legacy_${cimopHash([t.company,t.clientName||t.name,t.email,t.phone].join("|"))}`;if(!map[customerId])map[customerId]={id:customerId,name:t.clientName||t.name||"Unknown customer",company:t.company||"",email:t.email||"",phone:t.phone||"",address:t.address||"",tickets:[],contacts:{},sites:{},assets:{},contracts:{},services:{},quotes:[],satisfaction:[],timeTrackedMinutes:0,lastActivity:t.createdAt||null};const c=map[customerId];if(t.clientName||t.name)c.name=t.clientName||t.name;["company","email","phone","address"].forEach(k=>{if(!c[k]&&t[k])c[k]=t[k];});c.tickets.push(t);const contactId=t.contactId||makeContactId(t);if(contactId)c.contacts[contactId]={id:contactId,name:t.clientName||t.name||"Contact",email:t.email||"",phone:t.phone||""};const siteId=t.siteId||makeSiteId(t);if(siteId)c.sites[siteId]={id:siteId,address:t.address||""};const assetId=t.assetId||makeAssetId(t);if(assetId)c.assets[assetId]={id:assetId,deviceType:t.deviceType||"",manufacturer:t.manufacturer||"",modelNumber:t.modelNumber||"",serialNumber:t.serialNumber||"",warrantyStatus:t.warrantyStatus||""};if(t.contractId)c.contracts[t.contractId]={id:t.contractId};if(t.serviceType)c.services[t.serviceType]=(c.services[t.serviceType]||0)+1;if(t.quotationRef)c.quotes.push({ref:t.quotationRef,status:t.status||""});if(t.serviceRating)c.satisfaction.push(Number(t.serviceRating));c.timeTrackedMinutes+=Number(t.timeTrackedMinutes||0);if(!c.lastActivity||new Date(t.updatedAt||t.createdAt||0)>new Date(c.lastActivity))c.lastActivity=t.updatedAt||t.createdAt;});return Object.values(map).sort((a,b)=>new Date(b.lastActivity||0)-new Date(a.lastActivity||0));}
+/* Customer 360 = customers derived from tickets + records in the `customers` collection
+   (manual onboarding, super-admin edits, removals and portal self-registrations). */
+function buildCustomer360(tickets,stored,opts){
+  const list=buildCustomer360Base(tickets);
+  const byId={}; list.forEach(c=>{byId[c.id]=c;});
+  (stored||[]).forEach(sc=>{
+    if(!sc||!sc.id) return;
+    let c=byId[sc.id];
+    if(!c){
+      c={id:sc.id,name:sc.name||"Unnamed customer",company:"",email:"",phone:"",address:"",tickets:[],contacts:{},sites:{},assets:{},contracts:{},services:{},quotes:[],satisfaction:[],timeTrackedMinutes:0,lastActivity:sc.updatedAt||sc.createdAt||null};
+      list.push(c); byId[sc.id]=c;
+    }
+    ["name","company","email","phone","address"].forEach(k=>{ if(sc[k]) c[k]=sc[k]; });
+    c.notes=sc.notes||""; c.customerType=sc.customerType||""; c.preferredChannels=Array.isArray(sc.preferredChannels)?sc.preferredChannels:null;
+    c.stored=true; c.deleted=!!sc.deleted; c.source=sc.source||"";
+  });
+  list.sort((a,b)=>new Date(b.lastActivity||0)-new Date(a.lastActivity||0));
+  return opts&&opts.includeDeleted?list:list.filter(c=>!c.deleted);
+}
+
+function customerWelcomeText(name){
+  return `Hello ${name} 👋\n\nWelcome to *${CFG.bizName}* — ${CFG.tagline}.\n\nYou are now set up on our client system. To log a support request, visit:\nhttps://cyberit.mbulahenigroup.co.za/support\n\nOr contact us on ${CFG.email}.\n\n_${CFG.bizName}_`;
+}
+async function auditCustomer(action,c,adminUser){
+  try{await db.collection("auditLogs").add({action,customerId:c.id,customerName:c.name||"",actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorRole:"super_admin",createdAt:sts()});}
+  catch(e){console.warn("Audit log not written (publish the updated firestore.rules)",e);}
+}
+function customerWriteError(e){
+  return e&&e.code==="permission-denied"
+    ?"Permission denied. Publish the updated firestore.rules (customers: Super Admin create) and sign in again."
+    :(e.message||"Customer save failed");
+}
+
+/* ── Onboard / edit (Super Admin only) ── */
+function CustomerFormModal({customer,existingIds,adminUser,onClose,onSaved,showToast}){
+  const editing=!!customer;
+  const [f,setF]=useState({
+    customerType:customer?.customerType||"Business",company:customer?.company||"",name:customer?.name||"",
+    email:customer?.email||"",phone:customer?.phone||"",address:customer?.address||"",notes:customer?.notes||"",
+    channels:customer?.preferredChannels||["whatsapp"]
+  });
+  const [applyTickets,setApplyTickets]=useState(true);
+  const [welcomeWa,setWelcomeWa]=useState(false);
+  const [welcomeEm,setWelcomeEm]=useState(false);
+  const [saving,setSaving]=useState(false);
+  const set=(k,v)=>setF(x=>({...x,[k]:v}));
+  const toggleCh=id=>setF(x=>({...x,channels:x.channels.includes(id)?x.channels.filter(c=>c!==id):[...x.channels,id]}));
+  const openTickets=editing?customer.tickets.filter(t=>!["closed","resolved"].includes(t.status)):[];
+  const save=async()=>{
+    const name=f.name.trim();
+    if(!name){showToast("Contact name is required","error");return;}
+    if(!f.phone.trim()&&!f.email.trim()){showToast("Enter a phone number or an email address","error");return;}
+    if(f.email.trim()&&!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(f.email.trim())){showToast("Enter a valid email address","error");return;}
+    const base={name,company:f.company.trim(),email:f.email.trim(),phone:f.phone.trim(),address:f.address.trim(),notes:f.notes.trim(),customerType:f.customerType,preferredChannels:f.channels};
+    setSaving(true);
+    try{
+      let id;
+      if(editing){
+        id=customer.id;
+        await db.collection("customers").doc(id).set({...base,customerId:id,deleted:false,updatedByEmail:adminUser?.email||null,updatedAt:sts()},{merge:true});
+        if(applyTickets&&openTickets.length){
+          // Pin customerId so changing contact details can never split this customer into two records.
+          for(let i=0;i<openTickets.length;i+=400){
+            const batch=db.batch();
+            openTickets.slice(i,i+400).forEach(t=>batch.update(tDoc(t.ref),{customerId:id,clientName:name,company:base.company,email:base.email,phone:base.phone,address:base.address,updatedAt:sts()}));
+            await batch.commit();
+          }
+        }
+        await auditCustomer("customer.updated",{id,name},adminUser);
+        showToast(`Customer updated${applyTickets&&openTickets.length?` · ${openTickets.length} open ticket(s) refreshed`:""} ✓`);
+      }else{
+        id=makeCustomerId({company:base.company,clientName:name,email:base.email,phone:base.phone});
+        if(!id){showToast("Not enough details to create a customer","error");setSaving(false);return;}
+        if(existingIds.has(id)){showToast("A customer with these details already exists","error");setSaving(false);return;}
+        await db.collection("customers").doc(id).set({...base,id,customerId:id,source:"manual-onboarding",deleted:false,onboardedByUid:adminUser?.uid||null,onboardedByEmail:adminUser?.email||null,createdAt:sts(),updatedAt:sts()});
+        await auditCustomer("customer.onboarded",{id,name},adminUser);
+        showToast("Customer onboarded ✓");
+        if(welcomeWa&&base.phone) window.open(waUrl(base.phone,customerWelcomeText(name)),"_blank","noopener,noreferrer");
+        if(welcomeEm&&base.email) window.open(`mailto:${encodeURIComponent(base.email)}?subject=${encodeURIComponent("Welcome to "+CFG.bizName)}&body=${encodeURIComponent(customerWelcomeText(name).replace(/\*/g,"").replace(/_/g,""))}`,"_blank");
+      }
+      onSaved(id); onClose();
+    }catch(e){console.error(e);showToast(customerWriteError(e),"error");}
+    setSaving(false);
+  };
+  const chk=(label,on,fn,disabled)=><label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"var(--text2)",opacity:disabled?.5:1}}><input type="checkbox" checked={on&&!disabled} disabled={disabled} onChange={e=>fn(e.target.checked)}/>{label}</label>;
+  return <div className="cmdb-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+    <div className="cmdb-modal" style={{width:"min(640px,100%)"}}>
+      <div className="cmdb-modal-head"><div><div className="card-title">{editing?"Edit customer":"Onboard new customer"}</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>{editing?<span className="mono">{customer.id}</span>:"Create the customer record manually, before or without a ticket"}</div></div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
+      <div className="cmdb-modal-body">
+        <div className="form-grid">
+          <div className="form-field"><Lbl c="Customer type"/><select className="field-input" value={f.customerType} onChange={e=>set("customerType",e.target.value)}><option>Business</option><option>Individual</option></select></div>
+          <div className="form-field"><Lbl c={f.customerType==="Business"?"Company":"Company (optional)"}/><input className="field-input" value={f.company} onChange={e=>set("company",e.target.value)} placeholder="e.g. Mbulaheni Group"/></div>
+          <div className="form-field"><Lbl c="Contact name" req/><input className="field-input" value={f.name} onChange={e=>set("name",e.target.value)} placeholder="Full name"/></div>
+          <div className="form-field"><Lbl c="Phone / WhatsApp"/><input className="field-input" value={f.phone} onChange={e=>set("phone",e.target.value)} placeholder="072 123 4567"/></div>
+          <div className="form-field"><Lbl c="Email"/><input className="field-input" type="email" value={f.email} onChange={e=>set("email",e.target.value)} placeholder="client@company.co.za"/></div>
+          <div className="form-field"><Lbl c="Address / site"/><input className="field-input" value={f.address} onChange={e=>set("address",e.target.value)} placeholder="Street, city"/></div>
+          <div className="form-field span2"><Lbl c="Preferred notification channels"/><div style={{display:"flex",gap:18,marginTop:4}}>{chk("💬 WhatsApp",f.channels.includes("whatsapp"),()=>toggleCh("whatsapp"))}{chk("✉️ Email",f.channels.includes("email"),()=>toggleCh("email"))}</div></div>
+          <div className="form-field span2"><Lbl c="Notes"/><textarea className="field-input" value={f.notes} onChange={e=>set("notes",e.target.value)} placeholder="Contract details, key contacts, access instructions…"/></div>
+        </div>
+        {editing&&<div style={{marginTop:14,padding:"10px 12px",border:"1px solid var(--border)",borderRadius:8,background:"var(--bg)"}}>
+          {chk(`Also update contact details on this customer's ${openTickets.length} open ticket(s)`,applyTickets,setApplyTickets,openTickets.length===0)}
+          <div style={{fontSize:10,color:"var(--text3)",marginTop:4}}>Keeps WhatsApp/email notifications going to the new details. Closed and resolved tickets keep what was recorded at the time.</div>
+        </div>}
+        {!editing&&<div style={{marginTop:14,padding:"10px 12px",border:"1px solid var(--border)",borderRadius:8,background:"var(--bg)"}}>
+          <div style={{fontSize:11,fontWeight:700,color:"var(--text)",marginBottom:6}}>Welcome message (optional)</div>
+          <div style={{display:"flex",gap:18}}>{chk("💬 WhatsApp",welcomeWa,setWelcomeWa,!f.phone.trim())}{chk("✉️ Email",welcomeEm,setWelcomeEm,!f.email.trim())}</div>
+          <div style={{fontSize:10,color:"var(--text3)",marginTop:4}}>Opens a pre-filled WhatsApp chat / email in your mail app with the support link. Nothing is sent automatically.</div>
+        </div>}
+        <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:18}}><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={saving} onClick={save}>{saving?"Saving…":editing?"Save changes":"Onboard customer"}</button></div>
+      </div>
+    </div>
+  </div>;
+}
+
+/* ── Delete (Super Admin only) ── */
+function CustomerDeleteModal({customer,adminUser,onClose,onDone,showToast}){
+  const [text,setText]=useState("");
+  const [busy,setBusy]=useState(false);
+  const hardDelete=customer.stored&&customer.tickets.length===0;
+  const run=async()=>{
+    setBusy(true);
+    try{
+      const ref=db.collection("customers").doc(customer.id);
+      if(hardDelete) await ref.delete();
+      else await ref.set({name:customer.name,company:customer.company||"",email:customer.email||"",phone:customer.phone||"",customerId:customer.id,deleted:true,deletedAt:ts(),deletedByEmail:adminUser?.email||null,updatedAt:sts()},{merge:true});
+      await auditCustomer("customer.removed",customer,adminUser);
+      showToast("Customer removed ✓");
+      onDone(); onClose();
+    }catch(e){console.error(e);showToast(customerWriteError(e),"error");}
+    setBusy(false);
+  };
+  return <div className="cmdb-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+    <div className="cmdb-modal" style={{width:"min(520px,100%)"}}>
+      <div className="cmdb-modal-head"><div><div className="card-title" style={{color:"#EF4444"}}>Delete customer</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>{customer.name}{customer.company?` · ${customer.company}`:""}</div></div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
+      <div className="cmdb-modal-body">
+        <div style={{fontSize:12,color:"var(--text2)",lineHeight:1.6,marginBottom:12}}>
+          {hardDelete
+            ?"This customer has no tickets, so the record will be deleted permanently."
+            :<>This removes the customer from Customer 360. Their <strong>{customer.tickets.length} ticket(s)</strong>, job cards and assets are <strong>kept</strong> for billing and audit purposes. You can restore the customer later from “Show removed”.</>}
+        </div>
+        <Lbl c='Type DELETE to confirm'/>
+        <input className="field-input" value={text} onChange={e=>setText(e.target.value)} placeholder="DELETE" autoFocus/>
+        <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:16}}>
+          <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+          <button className="btn" style={{background:"#EF4444",color:"#fff"}} disabled={busy||text.trim()!=="DELETE"} onClick={run}>{busy?"Deleting…":"Delete customer"}</button>
+        </div>
+      </div>
+    </div>
+  </div>;
+}
+
+function Customer360({tickets,storedCustomers,role,adminUser,showToast}){
+  const [query,setQuery]=useState("");
+  const [selectedId,setSelectedId]=useState(null);
+  const [showRemoved,setShowRemoved]=useState(false);
+  const [modal,setModal]=useState(null);
+  const isSuper=normaliseRole(role)==="super_admin";
+  const all=useMemo(()=>buildCustomer360(tickets,storedCustomers,{includeDeleted:true}),[tickets,storedCustomers]);
+  const customers=useMemo(()=>all.filter(c=>showRemoved||!c.deleted),[all,showRemoved]);
+  const removedCount=all.filter(c=>c.deleted).length;
+  const allowed=canAny(role,"customers.read");
+  const filtered=useMemo(()=>{
+    const q=query.trim().toLowerCase();
+    if(!q) return customers;
+    return customers.filter(c=>[c.id,c.name,c.company,c.email,c.phone,c.address].join(" ").toLowerCase().includes(q));
+  },[customers,query]);
+  const selected=customers.find(c=>c.id===selectedId)||filtered[0]||null;
+  useEffect(()=>{if(selected&&!selectedId)setSelectedId(selected.id);},[selected,selectedId]);
+  if(!allowed) return <div className="page-content"><div className="card" style={{padding:28,textAlign:"center"}}><div style={{fontSize:32}}>🔒</div><div style={{fontWeight:700,color:"var(--text)",marginTop:8}}>Customer access restricted</div><div style={{fontSize:12,color:"var(--text3)",marginTop:5}}>Your role does not have customers.read permission.</div></div></div>;
+  const openCount=c=>c.tickets.filter(t=>!["closed","resolved"].includes(t.status)).length;
+  const avgRating=c=>c.satisfaction.length?(c.satisfaction.reduce((a,b)=>a+b,0)/c.satisfaction.length).toFixed(1):"—";
+  const liveIds=new Set(all.filter(c=>!c.deleted).map(c=>c.id));
+  const restore=async c=>{
+    try{await db.collection("customers").doc(c.id).set({deleted:false,restoredByEmail:adminUser?.email||null,updatedAt:sts()},{merge:true});await auditCustomer("customer.restored",c,adminUser);showToast("Customer restored ✓");}
+    catch(e){console.error(e);showToast(customerWriteError(e),"error");}
+  };
+  return <div className="page-content">
+    {modal?.type==="onboard"&&<CustomerFormModal existingIds={liveIds} adminUser={adminUser} showToast={showToast} onClose={()=>setModal(null)} onSaved={id=>setSelectedId(id)}/>}
+    {modal?.type==="edit"&&<CustomerFormModal customer={modal.customer} existingIds={liveIds} adminUser={adminUser} showToast={showToast} onClose={()=>setModal(null)} onSaved={id=>setSelectedId(id)}/>}
+    {modal?.type==="delete"&&<CustomerDeleteModal customer={modal.customer} adminUser={adminUser} showToast={showToast} onClose={()=>setModal(null)} onDone={()=>setSelectedId(null)}/>}
+    <div className="section-head">
+      <div className="section-num">360</div>
+      <div><div className="section-title">Customer 360</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>One customer view across tickets, contacts, sites, assets and service history</div></div>
+      <div style={{marginLeft:"auto",display:"flex",alignItems:"center",gap:10}}>
+        <div style={{fontSize:11,color:"var(--text3)"}}>{customers.length} customer(s)</div>
+        {isSuper&&<button className="btn btn-primary btn-sm" onClick={()=>setModal({type:"onboard"})}>+ Onboard customer</button>}
+      </div>
+    </div>
+    <div className="card" style={{marginBottom:14}}><div className="card-header"><div><div className="card-title">Customer master view</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>Built from ticket history plus customers a Super Admin onboards or edits. Edits here do not rewrite closed tickets.</div></div></div>
+      {isSuper&&removedCount>0&&<div style={{padding:"0 20px 14px"}}><label style={{display:"flex",alignItems:"center",gap:7,fontSize:12,color:"var(--text2)"}}><input type="checkbox" checked={showRemoved} onChange={e=>setShowRemoved(e.target.checked)}/>Show removed customers ({removedCount})</label></div>}
+    </div>
+    <div style={{display:"grid",gridTemplateColumns:"minmax(260px,0.85fr) minmax(0,1.7fr)",gap:14,alignItems:"start"}}>
+      <div className="card">
+        <div className="card-header"><div className="card-title">Customers</div><div style={{fontSize:10,color:"var(--text4)"}}>{filtered.length}</div></div>
+        <div style={{padding:"10px 12px",borderBottom:"1px solid var(--border)"}}><input className="field-input" placeholder="Search customer, company, email, phone…" value={query} onChange={e=>setQuery(e.target.value)}/></div>
+        <div style={{maxHeight:560,overflowY:"auto"}}>
+          {filtered.length===0?<div style={{padding:24,color:"var(--text3)",fontSize:12}}>No customer records found.</div>:filtered.map(c=>
+            <button key={c.id} onClick={()=>setSelectedId(c.id)} style={{display:"block",width:"100%",textAlign:"left",border:0,borderBottom:"1px solid var(--border)",background:selected?.id===c.id?"var(--bg3)":"transparent",padding:"12px 14px",cursor:"pointer",fontFamily:"inherit",opacity:c.deleted?.55:1}}>
+              <div style={{fontWeight:700,color:"var(--text)",fontSize:13}}>{c.name}{c.deleted&&<span style={{marginLeft:8,fontSize:9,color:"#EF4444",border:"1px solid #EF4444",borderRadius:8,padding:"0 6px"}}>removed</span>}{c.source==="manual-onboarding"&&!c.deleted&&<span style={{marginLeft:8,fontSize:9,color:AC,border:`1px solid ${AC}`,borderRadius:8,padding:"0 6px"}}>onboarded</span>}</div>
+              <div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>{c.company||c.email||c.phone||"—"}</div>
+              <div style={{display:"flex",gap:8,marginTop:7,fontSize:10}}><span style={{color:AC}}>{c.tickets.length} tickets</span><span style={{color:openCount(c)>0?"#F59E0B":"var(--text4)"}}>{openCount(c)} open</span></div>
+            </button>)}
+        </div>
+      </div>
+      {selected?<div className="card">
+        <div className="card-header">
+          <div><div className="card-title">{selected.name}</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>{selected.company||"Individual customer"} · <span className="mono">{selected.id}</span></div></div>
+          <div style={{display:"flex",gap:6,flexWrap:"wrap",justifyContent:"flex-end"}}>
+            {isSuper&&!selected.deleted&&<button className="btn btn-secondary btn-sm" onClick={()=>setModal({type:"edit",customer:selected})}>✎ Edit</button>}
+            {isSuper&&!selected.deleted&&<button className="btn btn-sm" style={{background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.35)",color:"#EF4444"}} onClick={()=>setModal({type:"delete",customer:selected})}>🗑 Delete</button>}
+            {isSuper&&selected.deleted&&<button className="btn btn-primary btn-sm" onClick={()=>restore(selected)}>↩ Restore</button>}
+          </div>
+        </div>
+        <div className="card-body">
+          <div style={{display:"grid",gridTemplateColumns:"repeat(4,minmax(0,1fr))",gap:8,marginBottom:16}}>{[["Tickets",selected.tickets.length],["Open",openCount(selected)],["Assets",Object.keys(selected.assets).length],["CSAT",avgRating(selected)]].map(([l,v])=><div key={l} style={{background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:"10px 12px"}}><div style={{fontSize:9,color:"var(--text4)",textTransform:"uppercase",fontWeight:700}}>{l}</div><div style={{fontSize:18,fontWeight:800,color:"var(--text)",marginTop:3}}>{v}</div></div>)}</div>
+          <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:14}}>
+            <div><div className="mini-section-title">Contact</div>{[["Name",selected.name],["Company",selected.company],["Email",selected.email],["Phone",selected.phone],["Address",selected.address]].map(([l,v])=><div className="detail-row" key={l}><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}</div>
+            <div><div className="mini-section-title">Relationship</div>{[["Customer ID",selected.id],["Type",selected.customerType],["Notify via",selected.preferredChannels?selected.preferredChannels.map(c=>c==="email"?"Email":"WhatsApp").join(" + ")||"—":""],["Sites",Object.keys(selected.sites).length],["Contacts",Object.keys(selected.contacts).length],["Tracked time",`${Math.floor(selected.timeTrackedMinutes/60)}h ${selected.timeTrackedMinutes%60}m`]].map(([l,v])=><div className="detail-row" key={l}><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}</div>
+          </div>
+          {selected.notes&&<><div className="divider"/><div className="mini-section-title">Notes</div><div style={{fontSize:11,color:"var(--text2)",lineHeight:1.6,background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:10,whiteSpace:"pre-wrap"}}>{selected.notes}</div></>}
+          <div className="divider"/>
+          <div className="mini-section-title">Managed assets</div>
+          {Object.values(selected.assets).length===0?<div style={{fontSize:11,color:"var(--text3)",padding:"8px 0"}}>No asset identity captured yet.</div>:<div style={{display:"grid",gridTemplateColumns:"repeat(2,minmax(0,1fr))",gap:8}}>{Object.values(selected.assets).map(a=><div key={a.id} style={{border:"1px solid var(--border)",borderRadius:8,padding:10,background:"var(--bg)"}}><div style={{fontWeight:700,fontSize:12,color:"var(--text)"}}>{[a.manufacturer,a.modelNumber].filter(Boolean).join(" ")||a.deviceType||"Asset"}</div><div style={{fontSize:10,color:"var(--text3)",marginTop:3}}>{a.serialNumber?`S/N ${a.serialNumber}`:"No serial captured"}{a.warrantyStatus?` · ${a.warrantyStatus}`:""}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:5}}>{a.id}</div></div>)}</div>}
+          <div className="divider"/>
+          <div className="mini-section-title">Ticket history</div>
+          {selected.tickets.length===0?<div style={{fontSize:11,color:"var(--text3)",padding:"8px 0"}}>No tickets yet.</div>:<div style={{overflowX:"auto"}}><table className="data-table"><thead><tr><th>Ref</th><th>Issue</th><th>Status</th><th>Priority</th><th>Engineer</th><th>Date</th></tr></thead><tbody>{[...selected.tickets].sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0)).map(t=><tr key={t.ref}><td className="mono" style={{color:AC}}>{t.ref}</td><td>{t.issueTitle||t.problemDescription||"—"}</td><td><StatusBadge s={t.status}/></td><td>{t.priority||"—"}</td><td>{t.assignedEngineer||"Unassigned"}</td><td className="mono">{t.createdAt?new Date(t.createdAt).toLocaleDateString("en-ZA"):"—"}</td></tr>)}</tbody></table></div>}
+        </div>
+      </div>:<div className="card" style={{padding:40,textAlign:"center",color:"var(--text3)"}}>Select a customer to open the 360 view.</div>}
+    </div>
+  </div>;
 }
 
 /* ════════════════════════════════════════════════════
@@ -3746,7 +3979,7 @@ function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
   </div>;
 }
 
-function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError,onAuth,onUpdate,onAddNote,onAddAction,onBack,onNewTicket,onSignOut,theme,toggleTheme,showToast}){
+function Admin({tickets,storedCustomers,loading,authed,adminUser,userProfile,assets,assetDbError,onAuth,onUpdate,onAddNote,onAddAction,onBack,onNewTicket,onSignOut,theme,toggleTheme,showToast}){
   const role=normaliseRole(userProfile?.role || "support_agent");
   const isSuperAdmin=role==="super_admin";
   const [pw,setPw]=useState(""); const [pwErr,setPwErr]=useState("");
@@ -4295,8 +4528,8 @@ function Admin({tickets,loading,authed,adminUser,userProfile,assets,assetDbError
           }}/>
         )}
 
-        {activeTab==="customers"&&<Customer360 tickets={tickets} role={role} showToast={showToast}/>}
-        {activeTab==="assets"&&<AssetCMDB assets={assets||[]} tickets={tickets} role={role} adminUser={adminUser} customers={buildCustomer360(tickets)} engineerOptions={teamEngineers.map(e=>e.name)} showToast={showToast} assetDbError={assetDbError}/>} 
+        {activeTab==="customers"&&<Customer360 tickets={tickets} storedCustomers={storedCustomers} role={role} adminUser={adminUser} showToast={showToast}/>}
+        {activeTab==="assets"&&<AssetCMDB assets={assets||[]} tickets={tickets} role={role} adminUser={adminUser} customers={buildCustomer360(tickets,storedCustomers)} engineerOptions={teamEngineers.map(e=>e.name)} showToast={showToast} assetDbError={assetDbError}/>} 
        {activeTab==="team"&&isSuperAdmin&&<TeamAccess adminUser={adminUser} showToast={showToast} onEngineersChanged={setTeamEngineers}/>}
        {activeTab==="tickets"&&(
           <div style={{flex:1,display:"flex",minHeight:0,overflow:"hidden"}} className="admin-body">
@@ -4715,6 +4948,7 @@ function Root(){
   const [tickets,setTickets]=useState([]);
   const [assets,setAssets]=useState([]);
   const [assetDbError,setAssetDbError]=useState("");
+  const [storedCustomers,setStoredCustomers]=useState([]);
   const [dbLoading,setDbLoading]=useState(true);
   const [lastTicket,setLastTicket]=useState(null);
   const [adminUser,setAdminUser]=useState(null);
@@ -4754,6 +4988,16 @@ function Root(){
     const unsub=db.collection("assets").orderBy("updatedAt","desc").limit(1000)
       .onSnapshot(snap=>{setAssets(snap.docs.map(d=>({id:d.id,...d.data()})));},
       err=>{console.error("Asset CMDB read failed",err);setAssets([]);setAssetDbError(err.message||"Asset CMDB read failed");});
+    return()=>unsub();
+  },[adminUser,userProfile]);
+
+  useEffect(()=>{
+    if(!adminUser){setStoredCustomers([]);return;}
+    const role=normaliseRole(userProfile?.role||"support_agent");
+    if(!hasPermission(role,"customers.read")){setStoredCustomers([]);return;}
+    const unsub=db.collection("customers").limit(2000)
+      .onSnapshot(snap=>{setStoredCustomers(snap.docs.map(d=>({id:d.id,...deTs(d.data())})));},
+      err=>{console.warn("Customers collection not readable",err);setStoredCustomers([]);});
     return()=>unsub();
   },[adminUser,userProfile]);
 
@@ -4909,7 +5153,7 @@ function Root(){
         </div>
       )}
       {view==="success"&&lastTicket&&<SuccessScreen ticket={lastTicket} onBack={()=>setView("portal")}/>}
-      {view==="admin"&&<Admin tickets={tickets} assets={assets} assetDbError={assetDbError} loading={dbLoading} authed={!!adminUser} adminUser={adminUser} userProfile={userProfile} onAuth={(u,p)=>{setAdminUser(u);setUserProfile(p);}} onUpdate={updateTicket} onAddNote={addNote} onAddAction={addAction} onBack={()=>{setView("portal");}} onSignOut={signOut} onNewTicket={addTicket} theme={theme} toggleTheme={toggleTheme} showToast={showToast}/>}
+      {view==="admin"&&<Admin tickets={tickets} storedCustomers={storedCustomers} assets={assets} assetDbError={assetDbError} loading={dbLoading} authed={!!adminUser} adminUser={adminUser} userProfile={userProfile} onAuth={(u,p)=>{setAdminUser(u);setUserProfile(p);}} onUpdate={updateTicket} onAddNote={addNote} onAddAction={addAction} onBack={()=>{setView("portal");}} onSignOut={signOut} onNewTicket={addTicket} theme={theme} toggleTheme={toggleTheme} showToast={showToast}/>}
       <Toast msg={toast.msg} type={toast.type}/>
     </>
   );

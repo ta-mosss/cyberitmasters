@@ -34,3 +34,12 @@
 - Email notifications are now proper HTML (previously the WhatsApp text with `*` markers was sent as the email body).
 - Each status change logs a timeline event ("Client notified" / "Client not notified" and the channels used). It appears on the internal job card only.
 - WhatsApp opens a pre-filled chat; you still press send there.
+
+# Customer 360: onboarding, edit, delete (2026-12-09)
+- Super Admin only (buttons hidden for other roles; Firestore rules enforce delete, and create now allows Super Admin).
+- **+ Onboard customer** creates a record in `customers/{id}` without needing a ticket. The id uses the same identity hash as tickets, so future tickets for the same person link automatically. Optional welcome message opens WhatsApp / your mail app; nothing is sent automatically. It does not create a customer portal login (customers still self-register).
+- **Edit** updates name, company, phone, email, address, notes and preferred channels, with an option to push the new contact details to the customer's open tickets (customerId is pinned so the customer is never split in two). Closed/resolved tickets keep what was recorded at the time.
+- **Delete** (type DELETE): customers with tickets are hidden from Customer 360 (tickets, job cards and assets are kept); customers with no tickets are deleted outright. "Show removed customers" + **Restore** brings them back.
+- Changes are written to `auditLogs` (customer.onboarded/updated/removed/restored).
+- Also fixed: the ticket status badge in the Customer 360 table was blank, and `.data-table` had no styling.
+- DEPLOY: publish `firestore.rules` (Firebase console > Firestore > Rules) before using onboarding, otherwise saves fail with "permission denied".

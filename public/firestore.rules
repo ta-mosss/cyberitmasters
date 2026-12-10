@@ -1,0 +1,263 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function signedIn() { return request.auth != null; }
+    function claimRole() { return signedIn() ? request.auth.token.role : null; }
+    function userDoc() {
+      return signedIn()
+        ? get(/databases/$(database)/documents/users/$(request.auth.uid)).data
+        : {};
+    }
+    function userRole() { return signedIn() ? userDoc().role : null; }
+
+    // A role stored in Firestore is authoritative, but a stale token claim must
+    // never grant a role that no longer matches the profile. Tokens without a
+    // role claim remain supported until claims are provisioned.
+    function roleConsistent() {
+      return claimRole() == null || claimRole() == userRole();
+    }
+    function activeUser() {
+      return signedIn() && userDoc().active != false && roleConsistent();
+    }
+    function isStaff() {
+      return activeUser() && userRole() in [
+        'super_admin','operations_manager','service_manager','dispatcher',
+        'finance','engineer','support_agent'
+      ];
+    }
+    function isManager() {
+      return activeUser() && userRole() in [
+        'super_admin','operations_manager','service_manager','dispatcher'
+      ];
+    }
+    function isEngineer() {
+      return activeUser() && userRole() in ['super_admin','engineer'];
+    }
+    function isSupport() {
+      return activeUser() && userRole() == 'support_agent';
+    }
+    function isFinance() {
+      return activeUser() && userRole() == 'finance';
+    }
+    function isSuperAdmin() {
+      return activeUser() && userRole() == 'super_admin';
+    }
+    function ownsTicket(data) {
+      return signedIn() && (
+        data.requesterUid == request.auth.uid ||
+        data.customerId == request.auth.uid
+      );
+    }
+    function assignedToTicket(data) {
+      return signedIn() && (
+        data.assignedEngineerId == request.auth.uid ||
+        data.assignedUid == request.auth.uid
+      );
+    }
+    function canonicalTicketStatus(value) {
+      return value in [
+        'open','new','assigned','in-progress','on-hold','awaiting-customer','awaiting-parts',
+        'scheduled','en-route','onsite','pending','awaiting-authorisation',
+        'awaiting-payment','quoted','resolved','awaiting-signoff','closed'
+      ];
+    }
+    function canonicalJobStatus(value) {
+      return value in ['scheduled','dispatched','en-route','onsite','in-progress','awaiting-parts','completed','cancelled'];
+    }
+
+    match /tickets/{id} {
+      allow read: if isManager() || (isStaff() && (
+        userRole() != 'engineer' || assignedToTicket(resource.data)
+      )) || ownsTicket(resource.data);
+
+      // Customer-created tickets cannot choose workflow state, assignment or
+      // the SLA start time. createdAt/updatedAt must be server timestamps.
+      allow create: if (signedIn()
+        && request.resource.data.requesterUid == request.auth.uid
+        && request.resource.data.customerId == request.auth.uid
+        && request.resource.data.status == 'open'
+        && request.resource.data.priority == 'medium'
+        && request.resource.data.assignedEngineer == 'Unassigned'
+        && !request.resource.data.keys().hasAny([
+          'assignedEngineerId','assignedUid','signoffTokenHash','signoffTokenExpiresAt',
+          'clientSignoff','authorized','closedAt','signoffUsedAt',
+          'slaDueAt','slaStatus','slaTargetMinutes','slaElapsedBusinessMinutes'
+        ])
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+      ) || (
+        // Staff logging a ticket on a customer's behalf from the admin console.
+        (isManager() || isSupport())
+        && request.resource.data.createdAt == request.time
+        && request.resource.data.updatedAt == request.time
+        && !request.resource.data.keys().hasAny(['signoffTokenHash','signoffTokenExpiresAt','signoffUsedAt'])
+      );
+
+      // Managers may edit the full ticket. Engineers may only update fields
+      // needed to perform assigned work; sign-off/authorization fields are
+      // explicitly excluded and must be written by trusted functions.
+      allow update: if (isManager() && request.resource.data.updatedAt == request.time)
+        || (isStaff() && userRole() == 'engineer' && assignedToTicket(resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status','engineerStatus','engineerId','engineerName','notes','attachments',
+              'timeSpentMinutes','workLastStoppedAt','workStartedAt','updatedAt'
+            ])
+            && (!('engineerId' in request.resource.data.diff(resource.data).affectedKeys())
+                || request.resource.data.engineerId == request.auth.uid)
+            && (request.resource.data.status == resource.data.status || (
+              request.resource.data.status in [
+                'open','assigned','in-progress','on-hold','awaiting-customer',
+                'awaiting-parts','scheduled','en-route','onsite','pending',
+                'awaiting-authorisation','resolved'
+              ]
+              && canonicalTicketStatus(request.resource.data.status)))
+            && request.resource.data.updatedAt == request.time)
+        || (isSupport()
+            // Support agents work tickets from the admin console: notes, status,
+            // assignment, priority, email thread and time tracking. Closing and
+            // sign-off/authorisation stay with trusted functions and managers.
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'status','priority','assignedEngineer','assignedEngineerId','engineerStatus',
+              'notes','timeline','emailThread','emailLastOutboundAt','emailReplyTo','emailMessageIds',
+              'timeTrackedMinutes','billableMinutes','timeEntryCount','timeByEngineer',
+              'resolvedAt','closedAt','satisfaction','serviceRating','responseTime',
+              'wouldRecommend','clientFeedback','parts','quotationRef','photoCount','updatedAt'
+            ])
+            && (request.resource.data.status == resource.data.status
+                || (canonicalTicketStatus(request.resource.data.status) && request.resource.data.status != 'closed'))
+            && (!('closedAt' in request.resource.data.diff(resource.data).affectedKeys()) || resource.data.status == 'closed')
+            && request.resource.data.updatedAt == request.time)
+        || (ownsTicket(resource.data)
+            && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+              'preferredDate','preferredTime','address','attachments','updatedAt'
+            ])
+            && request.resource.data.updatedAt == request.time);
+      allow delete: if isSuperAdmin();
+
+      match /timeEntries/{entryId} {
+        allow read: if isStaff() && (isManager() || isSupport() || assignedToTicket(get(/databases/$(database)/documents/tickets/$(id)).data));
+        allow create: if isStaff() && (isManager() || isSupport() || assignedToTicket(get(/databases/$(database)/documents/tickets/$(id)).data));
+        allow update, delete: if isManager();
+      }
+      match /photos/{photoId} {
+        allow read: if isStaff() || ownsTicket(get(/databases/$(database)/documents/tickets/$(id)).data);
+        allow create: if isStaff() || ownsTicket(get(/databases/$(database)/documents/tickets/$(id)).data);
+        allow update, delete: if isManager() || assignedToTicket(get(/databases/$(database)/documents/tickets/$(id)).data);
+      }
+    }
+
+    match /users/{id} {
+      allow read: if isStaff() && (id == request.auth.uid || isManager() || isFinance() || isSupport());
+      allow create: if isSuperAdmin() || (signedIn() && id == request.auth.uid && request.resource.data.role == 'customer');
+      // Self-service profile edits cannot change identity, role or activation.
+      allow update: if isSuperAdmin() || (
+        signedIn() && id == request.auth.uid
+        && request.resource.data.role == resource.data.role
+        && request.resource.data.active == resource.data.active
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'displayName','name','phone','photoURL','updatedAt'
+        ])
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /customers/{id} {
+      allow read: if isManager() || (isStaff() && userRole() != 'engineer') || (signedIn() && id == request.auth.uid);
+      // Super Admin onboards / removes customers from the console (Customer 360).
+      allow create: if (signedIn() && id == request.auth.uid)
+        || (isSuperAdmin() && request.resource.data.updatedAt == request.time);
+      allow update: if (isManager() && request.resource.data.updatedAt == request.time) || (
+        signedIn() && id == request.auth.uid
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'customerId','name','company','phone','email','address','updatedAt'
+        ])
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /engineers/{id} {
+      allow read: if isStaff() && (isManager() || id == request.auth.uid);
+      allow create, update: if isManager();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /mgmt_staff/{id} {
+      allow read: if isStaff() && (isManager() || resource.data.uid == request.auth.uid || id == request.auth.uid);
+      allow create, update: if isManager();
+      allow delete: if isSuperAdmin();
+    }
+
+    match /jobs/{id} {
+      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || assignedToTicket(resource.data)));
+      allow create: if isManager();
+      allow update: if isManager() || (
+        isEngineer() && userRole() == 'engineer' && assignedToTicket(resource.data)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status','lastNote','updatedAt'
+        ])
+        && canonicalJobStatus(request.resource.data.status)
+        && request.resource.data.updatedAt == request.time
+      );
+      allow delete: if isSuperAdmin();
+    }
+
+    match /assets/{id} {
+      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid));
+      allow create: if isManager();
+      allow update: if isManager() || (isEngineer() && resource.data.assignedEngineerId == request.auth.uid);
+      allow delete: if isManager();
+    }
+
+    match /quotes/{id} {
+      allow read: if isStaff();
+      allow create, update: if isManager() || isFinance();
+      allow delete: if isManager();
+    }
+
+    match /client_signoffs/{id} {
+      allow read: if isStaff();
+      allow create: if false;
+      allow update, delete: if isSuperAdmin();
+    }
+
+    match /auditLogs/{id} {
+      allow read: if isManager() || isFinance();
+      // Management mutations are client-initiated, so the audit entry is
+      // allowed only in the same manager session and only for ticket/job edits.
+      allow create: if isManager()
+        && request.resource.data.actorUid == request.auth.uid
+        && request.resource.data.actorRole == userRole()
+        && request.resource.data.action in [
+          'ticket.updated','job.updated',
+          'customer.onboarded','customer.updated','customer.removed','customer.restored'
+        ]
+        && request.resource.data.createdAt == request.time;
+      allow update, delete: if false;
+    }
+
+    match /notifications/{id} {
+      allow read: if isStaff() && (resource.data.recipientUid == request.auth.uid || isManager());
+      allow update: if isStaff() && resource.data.recipientUid == request.auth.uid;
+      allow create: if isManager() || isSupport();
+      allow delete: if isManager();
+    }
+    match /timeEntries/{id} {
+      allow read: if isStaff();
+      allow write: if isManager();
+    }
+    match /slaPolicies/{id} { allow read: if isStaff(); allow write: if isManager(); }
+    match /automationEscalations/{id} { allow read: if isStaff(); allow write: if isManager(); }
+    match /automations/{id} { allow read: if isStaff(); allow write: if isManager(); }
+    match /meta/{id} {
+      allow read: if isStaff();
+      // The console increments meta/counter when logging a ticket; nothing else is writable.
+      allow write: if id == 'counter' && (isManager() || isSupport())
+        && request.resource.data.keys().hasOnly(['val','updatedAt'])
+        && request.resource.data.val is int
+        && (resource == null || request.resource.data.val == resource.data.val + 1);
+    }
+    match /mail/{id} { allow read: if isStaff(); allow create: if false; allow update, delete: if isSuperAdmin(); }
+
+    match /{document=**} { allow read, write: if false; }
+  }
+}

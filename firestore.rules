@@ -100,7 +100,7 @@ service cloud.firestore {
         || (isStaff() && userRole() == 'engineer' && assignedToTicket(resource.data)
             && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
               'status','engineerStatus','engineerId','engineerName','notes','attachments',
-              'timeSpentMinutes','workLastStoppedAt','workStartedAt','resolvedAt','engineerDiagnosis','workPerformed','recommendations','outstandingIssues','parts','updatedAt'
+              'timeSpentMinutes','workLastStoppedAt','workStartedAt','updatedAt'
             ])
             && (!('engineerId' in request.resource.data.diff(resource.data).affectedKeys())
                 || request.resource.data.engineerId == request.auth.uid)
@@ -163,7 +163,9 @@ service cloud.firestore {
 
     match /customers/{id} {
       allow read: if isManager() || (isStaff() && userRole() != 'engineer') || (signedIn() && id == request.auth.uid);
-      allow create: if signedIn() && id == request.auth.uid;
+      // Super Admin onboards / removes customers from the console (Customer 360).
+      allow create: if (signedIn() && id == request.auth.uid)
+        || (isSuperAdmin() && request.resource.data.updatedAt == request.time);
       allow update: if (isManager() && request.resource.data.updatedAt == request.time) || (
         signedIn() && id == request.auth.uid
         && request.resource.data.diff(resource.data).affectedKeys().hasOnly([
@@ -186,7 +188,7 @@ service cloud.firestore {
     }
 
     match /jobs/{id} {
-      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid || assignedToTicket(resource.data))) || (signedIn() && resource.data.customerId == request.auth.uid);
+      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || assignedToTicket(resource.data)));
       allow create: if isManager();
       allow update: if isManager() || (
         isEngineer() && userRole() == 'engineer' && assignedToTicket(resource.data)
@@ -197,19 +199,10 @@ service cloud.firestore {
         && request.resource.data.updatedAt == request.time
       );
       allow delete: if isSuperAdmin();
-      match /revisions/{revisionId} {
-        allow read: if isManager();
-        allow create: if isManager();
-        allow update, delete: if false;
-      }
-      match /privateActions/{actionId} {
-        allow read: if isManager() || isFinance() || (isStaff() && userRole() == 'engineer' && get(/databases/$(database)/documents/jobs/$(id)).data.assignedEngineerId == request.auth.uid);
-        allow write: if false;
-      }
     }
 
     match /assets/{id} {
-      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid)) || (signedIn() && resource.data.customerId == request.auth.uid);
+      allow read: if isManager() || (isStaff() && (userRole() != 'engineer' || resource.data.assignedEngineerId == request.auth.uid));
       allow create: if isManager();
       allow update: if isManager() || (isEngineer() && resource.data.assignedEngineerId == request.auth.uid);
       allow delete: if isManager();
@@ -234,7 +227,10 @@ service cloud.firestore {
       allow create: if isManager()
         && request.resource.data.actorUid == request.auth.uid
         && request.resource.data.actorRole == userRole()
-        && request.resource.data.action in ['ticket.updated','job.updated','jobcard.generated','jobcard.updated','asset.created','asset.updated','asset.deleted']
+        && request.resource.data.action in [
+          'ticket.updated','job.updated',
+          'customer.onboarded','customer.updated','customer.removed','customer.restored'
+        ]
         && request.resource.data.createdAt == request.time;
       allow update, delete: if false;
     }
@@ -255,12 +251,10 @@ service cloud.firestore {
     match /meta/{id} {
       allow read: if isStaff();
       // The console increments meta/counter when logging a ticket; nothing else is writable.
-      allow write: if (id == 'counter' && (isManager() || isSupport())
+      allow write: if id == 'counter' && (isManager() || isSupport())
         && request.resource.data.keys().hasOnly(['val','updatedAt'])
         && request.resource.data.val is int
-        && (resource == null || request.resource.data.val == resource.data.val + 1))
-        || (id == 'counters' && isManager()
-        && request.resource.data.keys().hasOnly(['jobCardSequenceByYear','updatedAt']));
+        && (resource == null || request.resource.data.val == resource.data.val + 1);
     }
     match /mail/{id} { allow read: if isStaff(); allow create: if false; allow update, delete: if isSuperAdmin(); }
 
