@@ -229,7 +229,8 @@ service cloud.firestore {
         && request.resource.data.actorRole == userRole()
         && request.resource.data.action in [
           'ticket.updated','job.updated',
-          'customer.onboarded','customer.updated','customer.removed','customer.restored'
+          'customer.onboarded','customer.updated','customer.removed','customer.restored',
+          'asset.deleted'
         ]
         && request.resource.data.createdAt == request.time;
       allow update, delete: if false;

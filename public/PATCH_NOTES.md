@@ -43,3 +43,12 @@
 - Changes are written to `auditLogs` (customer.onboarded/updated/removed/restored).
 - Also fixed: the ticket status badge in the Customer 360 table was blank, and `.data-table` had no styling.
 - DEPLOY: publish `firestore.rules` (Firebase console > Firestore > Rules) before using onboarding, otherwise saves fail with "permission denied".
+
+# CMDB: delete + workmanship warranty (2026-12-10)
+- **Delete assets** (Super Admin and Operations Manager): per asset, or tick several rows and "Delete selected" (type DELETE for more than one). Tickets/job cards are not affected. Logged to `auditLogs` as `asset.deleted`.
+- **Warranty** on every asset: type (none / manufacturer / our workmanship), start, duration in months (expiry auto-calculated, editable), what it covers, linked ticket. Status is now calculated from the expiry date, not typed in.
+- **Ticket > Job Card tab > Workmanship warranty**: choose start + months + what it covers, click "Record warranty & add to CMDB". Creates/updates the asset, saves the warranty on the ticket and prints it on the job card.
+- **CMDB** has warranty stat cards (under warranty / expiring in 30 days / expired), a warranty column and filter, including "Expired - client not notified".
+- **Notify client** button on an asset with a warranty: WhatsApp and Email are separate optional tick boxes, message is editable. WhatsApp opens a pre-filled chat. Email goes through `send-ticket-email` when the asset is linked to a ticket (the server only emails addresses on that ticket), otherwise your mail app opens. Each notice is recorded on the asset.
+- Notices are manual: nothing is sent automatically when a warranty expires (WhatsApp cannot be automated without the WhatsApp Business API). An automatic daily email check can be added as a scheduled Netlify function.
+- DEPLOY: publish `firestore.rules` (adds the `asset.deleted` audit action) and replace `public/admin.html`.

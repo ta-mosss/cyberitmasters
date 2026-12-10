@@ -398,10 +398,10 @@ body.light .theme-toggle::after{left:19px;}
 @media(max-width:600px){.rbac-profile-grid{grid-template-columns:1fr;}}
 .cmdb-toolbar{display:flex;gap:10px;align-items:center;flex-wrap:wrap;}
 .cmdb-layout{display:grid;grid-template-columns:minmax(0,1.45fr) minmax(320px,.85fr);gap:14px;align-items:start;}
-.cmdb-stats{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:10px;margin-bottom:14px;}
+.cmdb-stats{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:10px;margin-bottom:14px;}
 .cmdb-stat{background:var(--bg);border:1px solid var(--border);border-radius:9px;padding:12px 14px;}
 .cmdb-table-wrap{overflow:auto;}
-.cmdb-table{width:100%;border-collapse:collapse;min-width:880px;}
+.cmdb-table{width:100%;border-collapse:collapse;min-width:980px;}
 .cmdb-table th{text-align:left;font-size:9px;text-transform:uppercase;letter-spacing:.08em;color:var(--text4);padding:10px 12px;border-bottom:1px solid var(--border);white-space:nowrap;}
 .cmdb-table td{padding:11px 12px;border-bottom:1px solid var(--border);font-size:11px;color:var(--text2);vertical-align:middle;}
 .cmdb-table tr:hover td{background:var(--bg3);}
@@ -1248,7 +1248,7 @@ function generateJobCard(ticket){
 const RBAC_ROLES={
   super_admin:{label:"Super Admin",icon:"👑",description:"Full platform access",permissions:["*" ]},
   operations_manager:{label:"Operations Manager",icon:"🧭",description:"Operations, customers, tickets and team visibility",permissions:[
-    "tickets.read","tickets.write","tickets.assign","customers.read","customers.write","assets.read","assets.write","sla.read","sla.write","automation.read","automation.write","notifications.read","analytics.read"
+    "tickets.read","tickets.write","tickets.assign","customers.read","customers.write","assets.read","assets.write","assets.delete","sla.read","sla.write","automation.read","automation.write","notifications.read","analytics.read"
   ]},
   engineer:{label:"Engineer",icon:"🛠️",description:"Assigned technical work and ticket execution",permissions:[
     "tickets.read_assigned","tickets.write_assigned","tickets.notes","tickets.time","customers.read","assets.read","notifications.read"
@@ -1532,7 +1532,7 @@ const CMDB_ASSET_TYPES=["Laptop","Desktop","Server","Printer","Network","Firewal
 const CMDB_ASSET_STATUS=["active","spare","repair","retired","lost"];
 const CMDB_CRITICALITY=["low","medium","high","critical"];
 const CMDB_WARRANTY=["active","expired","none","unknown"];
-const CMDB_EMPTY_ASSET={assetTag:"",name:"",deviceType:"Laptop",manufacturer:"",modelNumber:"",serialNumber:"",hostname:"",operatingSystem:"",ipAddress:"",macAddress:"",status:"active",criticality:"medium",warrantyStatus:"unknown",warrantyExpiry:"",purchaseDate:"",customerId:"",siteId:"",location:"",assignedEngineer:"Unassigned",notes:""};
+const CMDB_EMPTY_ASSET={assetTag:"",name:"",deviceType:"Laptop",manufacturer:"",modelNumber:"",serialNumber:"",hostname:"",operatingSystem:"",ipAddress:"",macAddress:"",status:"active",criticality:"medium",warrantyStatus:"unknown",warrantyType:"none",warrantyStart:"",warrantyMonths:"",warrantyCoverage:"",warrantyTicketRef:"",warrantyExpiry:"",purchaseDate:"",customerId:"",siteId:"",location:"",assignedEngineer:"Unassigned",notes:""};
 
 function cmdbStatusMeta(status){
   const map={active:{label:"Active",color:"#10B981"},spare:{label:"Spare",color:"#0EA5E9"},repair:{label:"In Repair",color:"#F59E0B"},retired:{label:"Retired",color:"#64748B"},lost:{label:"Lost",color:"#EF4444"}};
@@ -1543,6 +1543,56 @@ function cmdbCriticalityMeta(level){
   return map[level]||map.medium;
 }
 function CMDBChip({status}){const m=cmdbStatusMeta(status);return <span className="cmdb-chip"><span className="cmdb-dot" style={{background:m.color}}/>{m.label}</span>;}
+/* ── Warranty helpers (manufacturer or our own workmanship warranty) ── */
+const WARRANTY_TYPES=[["none","No warranty"],["manufacturer","Manufacturer warranty"],["workmanship","Workmanship warranty (our work)"]];
+function addMonthsISO(iso,m){
+  const d=new Date(iso+"T00:00:00"); if(isNaN(d.getTime())||!(m>0)) return "";
+  d.setMonth(d.getMonth()+m);
+  const p=n=>String(n).padStart(2,"0");
+  return `${d.getFullYear()}-${p(d.getMonth()+1)}-${p(d.getDate())}`;
+}
+function warrantyInfo(a){
+  if(!a||!a.warrantyExpiry||a.warrantyType==="none") return {state:"none",days:null,label:"No warranty"};
+  const exp=new Date(a.warrantyExpiry+"T00:00:00");
+  if(isNaN(exp.getTime())) return {state:"none",days:null,label:"No warranty"};
+  const now=new Date(); const today=new Date(now.getFullYear(),now.getMonth(),now.getDate());
+  // Calendar days: the warranty is valid through the whole expiry date.
+  const days=Math.round((exp.getTime()-today.getTime())/86400000);
+  const state=days<0?"expired":days<=30?"expiring":"active";
+  return {state,days,label:state==="expired"?`Expired ${-days}d ago`:days===0?"Expires today":`${days}d left`};
+}
+function warrantyStatusFor(a){
+  const i=warrantyInfo(a);
+  return i.state==="expired"?"expired":i.state==="none"?(a.warrantyType==="none"?"none":"unknown"):"active";
+}
+const WARR_COL={active:"#10B981",expiring:"#F59E0B",expired:"#EF4444",none:"#64748B"};
+function WarrantyChip({a}){
+  const i=warrantyInfo(a);
+  if(i.state==="none") return <span style={{fontSize:10,color:"var(--text4)"}}>—</span>;
+  return <span className="cmdb-chip" style={{color:WARR_COL[i.state]}}><span className="cmdb-dot" style={{background:WARR_COL[i.state]}}/>{i.label}</span>;
+}
+function warrantyDeviceName(a){return a.name||[a.manufacturer,a.modelNumber].filter(Boolean).join(" ")||"your device";}
+function warrantyNoticeText(a,customer){
+  const i=warrantyInfo(a);
+  const name=customer?.name||a.customerNameSnapshot||"there";
+  const kind=a.warrantyType==="workmanship"?"workmanship warranty":"warranty";
+  const exp=new Date(a.warrantyExpiry+"T00:00:00").toLocaleDateString("en-ZA",{day:"numeric",month:"long",year:"numeric"});
+  const dev=warrantyDeviceName(a)+(a.serialNumber?` (S/N ${a.serialNumber})`:"");
+  const status=i.state==="expired"?`expired on ${exp}`:i.days===0?`expires today (${exp})`:`will expire on ${exp} (${i.days} day${i.days===1?"":"s"} from now)`;
+  const cover=a.warrantyCoverage?`\nCovered work: ${a.warrantyCoverage}\n`:"\n";
+  const tail=i.state==="expired"
+    ?"If you are experiencing any issues, or would like a check-up or extended support, please contact us and we will gladly assist."
+    :"If you are experiencing any issues, please let us know before then so we can attend to it under warranty.";
+  return `Hello ${name},\n\nThis is a courtesy notice from ${CFG.bizName}: the ${kind} on ${dev} ${status}.${cover}\n${tail}\n\nKind regards,\n${CFG.bizName}\n${CFG.email}`;
+}
+function warrantyNoticeHtml(text){
+  return `<div style="font-family:Arial,sans-serif;font-size:14px;color:#111;line-height:1.6">${escapeHtml(text).replace(/\n/g,"<br/>")}</div>`;
+}
+async function auditAsset(action,detail,adminUser,role){
+  try{await db.collection("auditLogs").add({action,...detail,actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorRole:role||"super_admin",createdAt:sts()});}
+  catch(e){console.warn("Audit log not written (publish the updated firestore.rules)",e);}
+}
+
 function AssetModal({asset,customers,role,adminUser,onClose,onSaved,showToast,engineerOptions=["Unassigned"]}){
   const editing=!!asset;
   const [form,setForm]=useState({...CMDB_EMPTY_ASSET,...(asset||{})});
@@ -1550,6 +1600,11 @@ function AssetModal({asset,customers,role,adminUser,onClose,onSaved,showToast,en
   const canWrite=canAny(role,"assets.write");
   const set=(k,v)=>setForm(f=>({...f,[k]:v}));
   const selectedCustomer=customers.find(c=>c.id===form.customerId);
+  const setWarr=(k,v)=>setForm(f=>{
+    const n={...f,[k]:v};
+    if((k==="warrantyStart"||k==="warrantyMonths")&&n.warrantyStart&&Number(n.warrantyMonths)>0) n.warrantyExpiry=addMonthsISO(n.warrantyStart,Number(n.warrantyMonths));
+    return n;
+  });
   const save=async()=>{
     if(!canWrite){showToast("Asset write access is restricted","error");return;}
     if(!form.name.trim() && !form.serialNumber.trim() && !form.hostname.trim()){
@@ -1575,6 +1630,10 @@ function AssetModal({asset,customers,role,adminUser,onClose,onSaved,showToast,en
       // destroy historical CMDB context.
       payload.customerNameSnapshot=selectedCustomer?.name||asset?.customerNameSnapshot||form.customerName||"";
       payload.customerCompanySnapshot=selectedCustomer?.company||asset?.customerCompanySnapshot||form.customerCompany||"";
+      payload.customerEmailSnapshot=selectedCustomer?.email||asset?.customerEmailSnapshot||"";
+      payload.customerPhoneSnapshot=selectedCustomer?.phone||asset?.customerPhoneSnapshot||"";
+      if(payload.warrantyType==="none"){payload.warrantyExpiry="";payload.warrantyStart="";payload.warrantyMonths="";}
+      payload.warrantyStatus=warrantyStatusFor(payload);
       await db.collection("assets").doc(id).set(payload,{merge:true});
       showToast(editing?"Asset updated ✓":"Asset created ✓");
       onSaved(id);
@@ -1602,8 +1661,14 @@ function AssetModal({asset,customers,role,adminUser,onClose,onSaved,showToast,en
           <div className="form-field"><Lbl c="IP Address"/><input className="field-input" value={form.ipAddress} onChange={e=>set("ipAddress",e.target.value)} placeholder="192.168.1.20"/></div>
           <div className="form-field"><Lbl c="MAC Address"/><input className="field-input" value={form.macAddress} onChange={e=>set("macAddress",e.target.value)} placeholder="00:11:22:33:44:55"/></div>
           <div className="form-field"><Lbl c="Criticality"/><select className="field-input" value={form.criticality} onChange={e=>set("criticality",e.target.value)}>{CMDB_CRITICALITY.map(x=><option key={x}>{x}</option>)}</select></div>
-          <div className="form-field"><Lbl c="Warranty"/><select className="field-input" value={form.warrantyStatus} onChange={e=>set("warrantyStatus",e.target.value)}>{CMDB_WARRANTY.map(x=><option key={x}>{x}</option>)}</select></div>
-          <div className="form-field"><Lbl c="Warranty Expiry"/><input className="field-input" type="date" value={form.warrantyExpiry} onChange={e=>set("warrantyExpiry",e.target.value)}/></div>
+          <div className="form-field span2"><Lbl c="Warranty type"/><select className="field-input" value={form.warrantyType||"none"} onChange={e=>setWarr("warrantyType",e.target.value)}>{WARRANTY_TYPES.map(([v,l])=><option key={v} value={v}>{l}</option>)}</select></div>
+          {form.warrantyType&&form.warrantyType!=="none"&&<>
+            <div className="form-field"><Lbl c="Warranty starts"/><input className="field-input" type="date" value={form.warrantyStart||""} onChange={e=>setWarr("warrantyStart",e.target.value)}/></div>
+            <div className="form-field"><Lbl c="Duration (months)"/><input className="field-input" type="number" min="1" max="120" value={form.warrantyMonths||""} onChange={e=>setWarr("warrantyMonths",e.target.value)} placeholder="e.g. 3"/></div>
+            <div className="form-field"><Lbl c="Warranty expires"/><input className="field-input" type="date" value={form.warrantyExpiry||""} onChange={e=>setWarr("warrantyExpiry",e.target.value)}/></div>
+            <div className="form-field"><Lbl c="Linked ticket"/><input className="field-input" value={form.warrantyTicketRef||""} onChange={e=>setWarr("warrantyTicketRef",e.target.value)} placeholder="CIM-1043"/></div>
+            <div className="form-field span2"><Lbl c="What the warranty covers"/><input className="field-input" value={form.warrantyCoverage||""} onChange={e=>setWarr("warrantyCoverage",e.target.value)} placeholder="e.g. Screen replacement and labour"/></div>
+          </>}
           <div className="form-field"><Lbl c="Purchase Date"/><input className="field-input" type="date" value={form.purchaseDate} onChange={e=>set("purchaseDate",e.target.value)}/></div>
           <div className="form-field span2"><Lbl c="Notes"/><textarea className="field-input" value={form.notes} onChange={e=>set("notes",e.target.value)} placeholder="Technical notes, configuration summary, important context…"/></div>
         </div>
@@ -1613,14 +1678,117 @@ function AssetModal({asset,customers,role,adminUser,onClose,onSaved,showToast,en
   </div>;
 }
 
+/* ── Delete assets (single or bulk) ── */
+function AssetDeleteModal({list,adminUser,role,onClose,onDone,showToast}){
+  const [text,setText]=useState("");
+  const [busy,setBusy]=useState(false);
+  const many=list.length>1;
+  const run=async()=>{
+    setBusy(true);
+    try{
+      for(let i=0;i<list.length;i+=400){
+        const batch=db.batch();
+        list.slice(i,i+400).forEach(x=>batch.delete(db.collection("assets").doc(x.id)));
+        await batch.commit();
+      }
+      await auditAsset("asset.deleted",{count:list.length,assetIds:list.slice(0,50).map(x=>x.id),assetNames:list.slice(0,20).map(x=>x.name||x.serialNumber||x.id)},adminUser,normaliseRole(role));
+      showToast(`${list.length} asset${many?"s":""} deleted ✓`);
+      onDone(); onClose();
+    }catch(e){
+      console.error(e);
+      showToast(e&&e.code==="permission-denied"?"Permission denied: only managers can delete assets.":(e.message||"Delete failed"),"error");
+    }
+    setBusy(false);
+  };
+  return <div className="cmdb-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+    <div className="cmdb-modal" style={{width:"min(520px,100%)"}}>
+      <div className="cmdb-modal-head"><div><div className="card-title" style={{color:"#EF4444"}}>Delete {many?`${list.length} assets`:"asset"}</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>{many?"This cannot be undone":(list[0].name||list[0].serialNumber||list[0].id)}</div></div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
+      <div className="cmdb-modal-body">
+        <div style={{fontSize:12,color:"var(--text2)",lineHeight:1.6,marginBottom:12}}>
+          The CMDB record{many?"s are":" is"} deleted permanently, including warranty dates and notice history. Tickets and job cards that mention the device are <strong>not</strong> affected. Use “Import from Tickets” to recreate a record.
+        </div>
+        {many&&<div style={{maxHeight:110,overflowY:"auto",fontSize:11,color:"var(--text3)",background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:8,marginBottom:12}}>{list.slice(0,40).map(x=><div key={x.id}>{x.name||x.serialNumber||x.id}</div>)}{list.length>40&&<div>…and {list.length-40} more</div>}</div>}
+        {many&&<><Lbl c="Type DELETE to confirm"/><input className="field-input" value={text} onChange={e=>setText(e.target.value)} placeholder="DELETE" autoFocus/></>}
+        <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:16}}>
+          <button className="btn btn-secondary" onClick={onClose}>Cancel</button>
+          <button className="btn" style={{background:"#EF4444",color:"#fff"}} disabled={busy||(many&&text.trim()!=="DELETE")} onClick={run}>{busy?"Deleting…":"Delete"}</button>
+        </div>
+      </div>
+    </div>
+  </div>;
+}
+
+/* ── Warranty notice: WhatsApp and/or email, each optional ── */
+function WarrantyNoticeModal({asset,customer,tickets,adminUser,onClose,showToast}){
+  const info=warrantyInfo(asset);
+  const phone=customer?.phone||asset.customerPhoneSnapshot||"";
+  const email=customer?.email||asset.customerEmailSnapshot||"";
+  const [wa,setWa]=useState(!!phone);
+  const [em,setEm]=useState(!phone&&!!email);
+  const [text,setText]=useState(warrantyNoticeText(asset,customer));
+  const [busy,setBusy]=useState(false);
+  const none=!wa&&!em;
+  const ticketRef=asset.warrantyTicketRef||(asset.sourceTicketRefs||[])[0]||"";
+  const row=(on,setOn,ok,label,val,missing)=><label style={{display:"flex",alignItems:"center",gap:8,padding:"9px 12px",border:"1px solid var(--border)",borderRadius:8,background:on&&ok?"rgba(0,200,150,.07)":"var(--bg)",opacity:ok?1:.55,flex:1,minWidth:150,cursor:ok?"pointer":"not-allowed"}}>
+    <input type="checkbox" checked={on&&ok} disabled={!ok} onChange={e=>setOn(e.target.checked)}/><span style={{fontSize:12,fontWeight:700,color:"var(--text)"}}>{label}</span><span style={{fontSize:10,color:"var(--text3)",marginLeft:"auto"}}>{ok?val:missing}</span>
+  </label>;
+  const send=async()=>{
+    setBusy(true);
+    const used=[];
+    try{
+      if(wa&&phone){window.open(waUrl(phone,text.replace(/^(Hello [^\n]*)/,"$1")),"_blank","noopener,noreferrer");used.push("whatsapp");}
+      if(em&&email){
+        let sent=false;
+        if(ticketRef){
+          try{
+            const tok=auth.currentUser?await auth.currentUser.getIdToken():null;
+            const res=await fetch(`${CFG.functionsBase}/.netlify/functions/send-ticket-email`,{method:"POST",headers:{"Content-Type":"application/json",...(tok?{"Authorization":`Bearer ${tok}`}:{})},body:JSON.stringify({ticketId:ticketRef,to:email,subject:`Warranty notice - ${warrantyDeviceName(asset)}`,body:warrantyNoticeHtml(text),attachments:[],threadId:ticketRef,staffName:adminUser?.email||"Cyber I.T Masters Support",staffEmail:adminUser?.email||null,replyTo:`tickets+${ticketRef}@mbulahenigroup.co.za`})});
+            const j=await res.json().catch(()=>({}));
+            if(res.ok&&j.success) sent=true; else console.warn("Warranty email via server failed",j);
+          }catch(e){console.warn("Warranty email via server failed",e);}
+        }
+        if(!sent){
+          // The server only emails addresses linked to a ticket. Fall back to the user's own mail app.
+          window.open(`mailto:${encodeURIComponent(email)}?subject=${encodeURIComponent("Warranty notice - "+warrantyDeviceName(asset))}&body=${encodeURIComponent(text)}`,"_blank");
+          used.push("email (mail app)");
+        } else used.push("email");
+      }
+      const notice={at:ts(),state:info.state,channels:used,by:adminUser?.email||""};
+      await db.collection("assets").doc(asset.id).set({warrantyNotices:[...(asset.warrantyNotices||[]),notice].slice(-20),warrantyLastNoticeAt:notice.at,...(info.state==="expired"?{warrantyExpiredNoticeAt:notice.at}:{}),updatedAt:ts()},{merge:true});
+      showToast(`Warranty notice ${used.length?"prepared via "+used.join(" + "):"recorded"} ✓`);
+      onClose();
+    }catch(e){console.error(e);showToast(e.message||"Could not record the notice","error");}
+    setBusy(false);
+  };
+  return <div className="cmdb-modal-backdrop" onMouseDown={e=>{if(e.target===e.currentTarget)onClose();}}>
+    <div className="cmdb-modal" style={{width:"min(600px,100%)"}}>
+      <div className="cmdb-modal-head"><div><div className="card-title">Notify client about warranty</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>{warrantyDeviceName(asset)} · <span style={{color:WARR_COL[info.state]}}>{info.label}</span></div></div><button className="btn btn-ghost" onClick={onClose}>✕</button></div>
+      <div className="cmdb-modal-body">
+        <div style={{display:"flex",gap:8,flexWrap:"wrap",marginBottom:12}}>
+          {row(wa,setWa,!!phone,"💬 WhatsApp",phone,"no phone on record")}
+          {row(em,setEm,!!email,"✉️ Email",email,"no email on record")}
+        </div>
+        {none&&<div style={{color:"#F59E0B",fontSize:11,marginBottom:10}}>Select a channel, or close this window to notify no one.</div>}
+        <Lbl c="Message (editable)"/>
+        <textarea className="field-input" style={{minHeight:190,fontSize:12,lineHeight:1.5}} value={text} onChange={e=>setText(e.target.value)}/>
+        <div style={{fontSize:10,color:"var(--text3)",marginTop:6}}>WhatsApp opens a pre-filled chat for you to send. Email goes through the ticket email system when the asset is linked to a ticket, otherwise it opens your mail app.</div>
+        <div style={{display:"flex",justifyContent:"flex-end",gap:8,marginTop:14}}><button className="btn btn-secondary" onClick={onClose}>Cancel</button><button className="btn btn-primary" disabled={busy||none} onClick={send}>{busy?"Working…":"Send notice"}</button></div>
+      </div>
+    </div>
+  </div>;
+}
+
 function AssetCMDB({assets,tickets,role,adminUser,showToast,customers,onAssetSaved,assetDbError,engineerOptions=["Unassigned"]}){
   const allowed=canAny(role,"assets.read");
   const canWrite=canAny(role,"assets.write");
+  const canDelete=canAny(role,"assets.delete");
   const [query,setQuery]=useState("");
   const [status,setStatus]=useState("all");
   const [type,setType]=useState("all");
+  const [warr,setWarr]=useState("all");
   const [selectedId,setSelectedId]=useState(null);
   const [modal,setModal]=useState(null);
+  const [checked,setChecked]=useState(()=>new Set());
   const [importing,setImporting]=useState(false);
   const [importResult,setImportResult]=useState("");
   const selected=assets.find(a=>a.id===selectedId)||null;
@@ -1628,12 +1796,20 @@ function AssetCMDB({assets,tickets,role,adminUser,showToast,customers,onAssetSav
     const q=query.trim().toLowerCase();
     return assets.filter(a=>{
       const text=[a.id,a.assetTag,a.name,a.deviceType,a.manufacturer,a.modelNumber,a.serialNumber,a.hostname,a.ipAddress,a.customerNameSnapshot,a.customerCompanySnapshot,a.location,a.assignedEngineer].join(" ").toLowerCase();
-      return (!q||text.includes(q))&&(status==="all"||a.status===status)&&(type==="all"||a.deviceType===type);
+      const w=warrantyInfo(a);
+      const wOk=warr==="all"||(warr==="expiring"&&w.state==="expiring")||(warr==="expired"&&w.state==="expired")||(warr==="active"&&(w.state==="active"||w.state==="expiring"))||(warr==="unnotified"&&w.state==="expired"&&!a.warrantyExpiredNoticeAt)||(warr==="workmanship"&&a.warrantyType==="workmanship");
+      return (!q||text.includes(q))&&(status==="all"||a.status===status)&&(type==="all"||a.deviceType===type)&&wOk;
     }).sort((a,b)=>new Date(b.updatedAt||0)-new Date(a.updatedAt||0));
-  },[assets,query,status,type]);
+  },[assets,query,status,type,warr]);
   useEffect(()=>{if(!selected&&filtered[0])setSelectedId(filtered[0].id);},[selected,filtered]);
+  // forget ticks for assets that no longer exist
+  useEffect(()=>{setChecked(prev=>{const ids=new Set(assets.map(a=>a.id));const next=new Set([...prev].filter(x=>ids.has(x)));return next.size===prev.size?prev:next;});},[assets]);
   const linkedTickets=useMemo(()=>selected?tickets.filter(t=>t.assetId===selected.id||makeAssetId(t)===selected.id):[],[selected,tickets]);
-  const stats=useMemo(()=>({total:assets.length,active:assets.filter(a=>a.status==="active").length,repair:assets.filter(a=>a.status==="repair").length,critical:assets.filter(a=>a.criticality==="critical"&&a.status!=="retired").length,warranty:assets.filter(a=>a.warrantyStatus==="active").length}),[assets]);
+  const stats=useMemo(()=>{
+    const w=assets.map(warrantyInfo);
+    return {total:assets.length,active:assets.filter(a=>a.status==="active").length,repair:assets.filter(a=>a.status==="repair").length,
+      underWarranty:w.filter(x=>x.state==="active"||x.state==="expiring").length,expiring:w.filter(x=>x.state==="expiring").length,expired:w.filter(x=>x.state==="expired").length};
+  },[assets]);
   if(!allowed)return <div className="page-content"><div className="card" style={{padding:28,textAlign:"center"}}><div style={{fontSize:32}}>🔒</div><div style={{fontWeight:700,color:"var(--text)",marginTop:8}}>Asset access restricted</div><div style={{fontSize:12,color:"var(--text3)",marginTop:5}}>Your role does not have assets.read permission.</div></div></div>;
   const importFromTickets=async()=>{
     if(!canWrite){showToast("Asset write access is restricted","error");return;}
@@ -1659,27 +1835,45 @@ function AssetCMDB({assets,tickets,role,adminUser,showToast,customers,onAssetSav
     }catch(e){console.error(e);showToast(e.message||"Failed to import ticket assets","error");}
     setImporting(false);
   };
+  const toggle=id=>setChecked(prev=>{const n=new Set(prev);n.has(id)?n.delete(id):n.add(id);return n;});
+  const allChecked=filtered.length>0&&filtered.every(a=>checked.has(a.id));
+  const toggleAll=()=>setChecked(prev=>{const n=new Set(prev);if(allChecked)filtered.forEach(a=>n.delete(a.id));else filtered.forEach(a=>n.add(a.id));return n;});
+  const toDelete=assets.filter(a=>checked.has(a.id));
+  const customerOf=a=>customers.find(c=>c.id===a.customerId)||null;
+  const selW=selected?warrantyInfo(selected):null;
   return <div className="page-content">
-    {modal&&<AssetModal asset={modal.asset} customers={customers} role={role} adminUser={adminUser} engineerOptions={engineerOptions} onClose={()=>setModal(null)} onSaved={id=>{setSelectedId(id);onAssetSaved&&onAssetSaved();}} showToast={showToast}/>} 
-    <div className="section-head"><div className="section-num">CM</div><div><div className="section-title">Asset / CMDB</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>Canonical managed assets, ownership, lifecycle and technical identity</div></div><div style={{marginLeft:"auto"}}><RbacRoleBadge role={role}/></div></div>
-    {assetDbError&&<div className="card" style={{marginBottom:14,borderColor:"rgba(245,158,11,.35)",background:"rgba(245,158,11,.05)"}}><div style={{padding:"12px 14px",display:"flex",gap:10,alignItems:"flex-start"}}><div style={{fontSize:18}}>⚠️</div><div><div style={{fontSize:12,fontWeight:700,color:"var(--text)"}}>CMDB is waiting for Firestore permissions</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>The admin UI is ready, but the <span className="mono">assets</span> collection is not readable for this role yet. Deploy the Stage 2 asset rules, then refresh.</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:5}}>{assetDbError}</div></div></div></div>}
+    {modal?.type==="edit"&&<AssetModal asset={modal.asset} customers={customers} role={role} adminUser={adminUser} engineerOptions={engineerOptions} onClose={()=>setModal(null)} onSaved={id=>{setSelectedId(id);onAssetSaved&&onAssetSaved();}} showToast={showToast}/>}
+    {modal?.type==="delete"&&<AssetDeleteModal list={modal.list} adminUser={adminUser} role={role} showToast={showToast} onClose={()=>setModal(null)} onDone={()=>{setChecked(new Set());setSelectedId(null);}}/>}
+    {modal?.type==="notify"&&<WarrantyNoticeModal asset={modal.asset} customer={customerOf(modal.asset)} tickets={tickets} adminUser={adminUser} showToast={showToast} onClose={()=>setModal(null)}/>}
+    <div className="section-head"><div className="section-num">CM</div><div><div className="section-title">Asset / CMDB</div><div style={{fontSize:11,color:"var(--text3)",marginTop:2}}>Managed devices, ownership, lifecycle and warranty (manufacturer and our workmanship warranty)</div></div><div style={{marginLeft:"auto"}}><RbacRoleBadge role={role}/></div></div>
+    {assetDbError&&<div className="card" style={{marginBottom:14,borderColor:"rgba(245,158,11,.35)",background:"rgba(245,158,11,.05)"}}><div style={{padding:"12px 14px",display:"flex",gap:10,alignItems:"flex-start"}}><div style={{fontSize:18}}>⚠️</div><div><div style={{fontSize:12,fontWeight:700,color:"var(--text)"}}>CMDB is waiting for Firestore permissions</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>The <span className="mono">assets</span> collection is not readable for this role yet. Publish the Firestore rules, then refresh.</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:5}}>{assetDbError}</div></div></div></div>}
     <div className="cmdb-stats">
-      {[["Total Assets",stats.total,"var(--text)"],["Active",stats.active,"#10B981"],["In Repair",stats.repair,"#F59E0B"],["Critical",stats.critical,"#EF4444"],["Warranty Active",stats.warranty,"#0EA5E9"]].map(([l,v,c])=><div className="cmdb-stat" key={l}><div style={{fontSize:9,color:"var(--text4)",textTransform:"uppercase",fontWeight:700,letterSpacing:".07em"}}>{l}</div><div style={{fontSize:20,fontWeight:800,color:c,marginTop:4}}>{v}</div></div>)}
+      {[["Total Assets",stats.total,"var(--text)",()=>setWarr("all")],["Active",stats.active,"#10B981",null],["In Repair",stats.repair,"#F59E0B",null],["Under Warranty",stats.underWarranty,"#0EA5E9",()=>setWarr("active")],["Expiring ≤30 days",stats.expiring,"#F59E0B",()=>setWarr("expiring")],["Warranty Expired",stats.expired,"#EF4444",()=>setWarr("expired")]].map(([l,v,c,fn])=><div className="cmdb-stat" key={l} onClick={fn||undefined} style={{cursor:fn?"pointer":"default"}}><div style={{fontSize:9,color:"var(--text4)",textTransform:"uppercase",fontWeight:700,letterSpacing:".07em"}}>{l}</div><div style={{fontSize:20,fontWeight:800,color:c,marginTop:4}}>{v}</div></div>)}
     </div>
-    <div className="card" style={{marginBottom:14}}><div className="card-header"><div><div className="card-title">CMDB data model</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>One canonical record per managed configuration item.</div></div><div className="cmdb-toolbar"><button className="btn btn-secondary btn-sm" disabled={importing||!canWrite} onClick={importFromTickets}>{importing?"Syncing…":"↻ Import from Tickets"}</button><button className="btn btn-primary btn-sm" disabled={!canWrite} onClick={()=>setModal({asset:null})}>+ Register Asset</button></div></div><div className="card-body" style={{display:"flex",gap:8,flexWrap:"wrap"}}>{[["assets/{assetId}","Identity + lifecycle"],["customerId","Customer relationship"],["siteId / location","Physical context"],["serial / hostname / IP / MAC","Technical identity"],["warranty / criticality","Risk + lifecycle"],["sourceTicketRefs[]","Service history link"]].map(([k,v])=><div key={k} className="rbac-permission"><strong className="mono">{k}</strong><span>· {v}</span></div>)}</div>{importResult&&<div style={{padding:"0 20px 14px",fontSize:11,color:AC}}>✓ {importResult}</div>}</div>
+    <div className="card" style={{marginBottom:14}}><div className="card-header"><div><div className="card-title">Devices &amp; warranty</div><div style={{fontSize:11,color:"var(--text3)",marginTop:3}}>Record a workmanship warranty from a ticket's Job Card tab, or register devices here. Use the warranty filter to see who needs a notice.</div></div><div className="cmdb-toolbar"><button className="btn btn-secondary btn-sm" disabled={importing||!canWrite} onClick={importFromTickets}>{importing?"Syncing…":"↻ Import from Tickets"}</button><button className="btn btn-primary btn-sm" disabled={!canWrite} onClick={()=>setModal({type:"edit",asset:null})}>+ Register Asset</button></div></div>{importResult&&<div style={{padding:"0 20px 14px",fontSize:11,color:AC}}>✓ {importResult}</div>}</div>
     <div className="cmdb-layout">
       <div className="card" style={{overflow:"hidden"}}>
-        <div className="card-header"><div><div className="card-title">Managed assets</div><div style={{fontSize:10,color:"var(--text3)",marginTop:3}}>{filtered.length} shown · {assets.length} total</div></div><button className="btn btn-ghost btn-sm" onClick={()=>{setQuery("");setStatus("all");setType("all");}}>Reset</button></div>
+        <div className="card-header"><div><div className="card-title">Managed assets</div><div style={{fontSize:10,color:"var(--text3)",marginTop:3}}>{filtered.length} shown · {assets.length} total</div></div><div style={{display:"flex",gap:6}}>{canDelete&&checked.size>0&&<button className="btn btn-sm" style={{background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.35)",color:"#EF4444"}} onClick={()=>setModal({type:"delete",list:toDelete})}>🗑 Delete selected ({checked.size})</button>}<button className="btn btn-ghost btn-sm" onClick={()=>{setQuery("");setStatus("all");setType("all");setWarr("all");}}>Reset</button></div></div>
         <div style={{padding:12,borderBottom:"1px solid var(--border)",display:"flex",gap:8,flexWrap:"wrap"}}>
           <input className="field-input" style={{flex:1,minWidth:200}} placeholder="Search asset, serial, hostname, customer…" value={query} onChange={e=>setQuery(e.target.value)}/>
           <select className="field-input" style={{width:"auto"}} value={status} onChange={e=>setStatus(e.target.value)}><option value="all">All Statuses</option>{CMDB_ASSET_STATUS.map(x=><option key={x} value={x}>{cmdbStatusMeta(x).label}</option>)}</select>
           <select className="field-input" style={{width:"auto"}} value={type} onChange={e=>setType(e.target.value)}><option value="all">All Types</option>{CMDB_ASSET_TYPES.map(x=><option key={x}>{x}</option>)}</select>
+          <select className="field-input" style={{width:"auto"}} value={warr} onChange={e=>setWarr(e.target.value)}><option value="all">All Warranties</option><option value="workmanship">Our workmanship warranty</option><option value="active">Under warranty</option><option value="expiring">Expiring ≤30 days</option><option value="expired">Expired</option><option value="unnotified">Expired — client not notified</option></select>
         </div>
-        {filtered.length===0?<div className="cmdb-empty">No CMDB assets match the current filters.<div style={{marginTop:8}}>{assets.length===0&&canWrite?<button className="btn btn-secondary btn-sm" onClick={importFromTickets}>Start by importing ticket assets</button>:null}</div></div>:<div className="cmdb-table-wrap"><table className="cmdb-table"><thead><tr><th>Asset</th><th>Type</th><th>Customer</th><th>Serial / Hostname</th><th>Status</th><th>Criticality</th><th>Updated</th></tr></thead><tbody>{filtered.map(a=>{const cm=cmdbCriticalityMeta(a.criticality);return <tr key={a.id} className={selected?.id===a.id?"cmdb-selected":""} onClick={()=>setSelectedId(a.id)} style={{cursor:"pointer"}}><td><div style={{fontWeight:700,color:"var(--text)"}}>{a.name||"Unnamed Asset"}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:3}}>{a.assetTag||a.id}</div></td><td>{a.deviceType||"Other"}</td><td><div style={{color:"var(--text)",fontWeight:600}}>{a.customerNameSnapshot||"Unassigned"}</div><div style={{fontSize:9,color:"var(--text4)"}}>{a.customerCompanySnapshot||""}</div></td><td><div>{a.serialNumber||"—"}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:2}}>{a.hostname||""}</div></td><td><CMDBChip status={a.status}/></td><td><span style={{fontSize:10,fontWeight:700,color:cm.color}}>{cm.label}</span></td><td className="mono" style={{fontSize:9}}>{a.updatedAt?new Date(a.updatedAt).toLocaleDateString("en-ZA"):"—"}</td></tr>})}</tbody></table></div>}
+        {filtered.length===0?<div className="cmdb-empty">No CMDB assets match the current filters.<div style={{marginTop:8}}>{assets.length===0&&canWrite?<button className="btn btn-secondary btn-sm" onClick={importFromTickets}>Start by importing ticket assets</button>:null}</div></div>:<div className="cmdb-table-wrap"><table className="cmdb-table"><thead><tr>{canDelete&&<th style={{width:28}}><input type="checkbox" checked={allChecked} onChange={toggleAll}/></th>}<th>Asset</th><th>Type</th><th>Customer</th><th>Serial / Hostname</th><th>Status</th><th>Warranty</th><th>Updated</th></tr></thead><tbody>{filtered.map(a=><tr key={a.id} className={selected?.id===a.id?"cmdb-selected":""} onClick={()=>setSelectedId(a.id)} style={{cursor:"pointer"}}>{canDelete&&<td onClick={e=>e.stopPropagation()}><input type="checkbox" checked={checked.has(a.id)} onChange={()=>toggle(a.id)}/></td>}<td><div style={{fontWeight:700,color:"var(--text)"}}>{a.name||"Unnamed Asset"}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:3}}>{a.assetTag||a.id}</div></td><td>{a.deviceType||"Other"}</td><td><div style={{color:"var(--text)",fontWeight:600}}>{a.customerNameSnapshot||"Unassigned"}</div><div style={{fontSize:9,color:"var(--text4)"}}>{a.customerCompanySnapshot||""}</div></td><td><div>{a.serialNumber||"—"}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:2}}>{a.hostname||""}</div></td><td><CMDBChip status={a.status}/></td><td><WarrantyChip a={a}/>{a.warrantyType==="workmanship"&&<div style={{fontSize:9,color:"var(--text4)",marginTop:3}}>our work</div>}</td><td className="mono" style={{fontSize:9}}>{a.updatedAt?new Date(a.updatedAt).toLocaleDateString("en-ZA"):"—"}</td></tr>)}</tbody></table></div>}
       </div>
-      {selected?<div className="card"><div className="card-header"><div><div className="card-title">{selected.name||"Unnamed Asset"}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:3}}>{selected.id}</div></div><button className="btn btn-secondary btn-sm" disabled={!canWrite} onClick={()=>setModal({asset:selected})}>✎ Edit</button></div><div className="card-body">
+      {selected?<div className="card"><div className="card-header"><div><div className="card-title">{selected.name||"Unnamed Asset"}</div><div className="mono" style={{fontSize:9,color:"var(--text4)",marginTop:3}}>{selected.id}</div></div><div style={{display:"flex",gap:6}}><button className="btn btn-secondary btn-sm" disabled={!canWrite} onClick={()=>setModal({type:"edit",asset:selected})}>✎ Edit</button>{canDelete&&<button className="btn btn-sm" style={{background:"rgba(239,68,68,.1)",border:"1px solid rgba(239,68,68,.35)",color:"#EF4444"}} onClick={()=>setModal({type:"delete",list:[selected]})}>🗑 Delete</button>}</div></div><div className="card-body">
         <div style={{display:"flex",gap:7,flexWrap:"wrap",marginBottom:14}}><CMDBChip status={selected.status}/><span className="cmdb-chip">{selected.deviceType||"Other"}</span><span className="cmdb-chip" style={{color:cmdbCriticalityMeta(selected.criticality).color}}>{cmdbCriticalityMeta(selected.criticality).label} criticality</span></div>
-        <div className="cmdb-detail-grid">{[["Asset Tag",selected.assetTag],["Manufacturer",selected.manufacturer],["Model",selected.modelNumber],["Serial Number",selected.serialNumber],["Hostname",selected.hostname],["Operating System",selected.operatingSystem],["IP Address",selected.ipAddress],["MAC Address",selected.macAddress],["Customer",selected.customerNameSnapshot||"Unassigned"],["Location",selected.location],["Assigned Engineer",selected.assignedEngineer],["Warranty",selected.warrantyStatus],["Warranty Expiry",selected.warrantyExpiry],["Purchase Date",selected.purchaseDate]].map(([l,v])=><div className="detail-row" key={l}><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}</div>
+        <div style={{border:`1px solid ${WARR_COL[selW.state]}55`,background:`${WARR_COL[selW.state]}0D`,borderRadius:10,padding:12,marginBottom:14}}>
+          <div style={{display:"flex",justifyContent:"space-between",alignItems:"center",gap:8,flexWrap:"wrap"}}>
+            <div><div style={{fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:".08em"}}>{selected.warrantyType==="workmanship"?"Workmanship warranty":selected.warrantyType==="manufacturer"?"Manufacturer warranty":"Warranty"}</div><div style={{fontSize:15,fontWeight:800,color:WARR_COL[selW.state],marginTop:3}}>{selW.state==="none"?"No warranty recorded":selW.label}</div></div>
+            {canWrite&&selW.state!=="none"&&<button className="btn btn-primary btn-sm" onClick={()=>setModal({type:"notify",asset:selected})}>🔔 Notify client</button>}
+          </div>
+          {selW.state!=="none"&&<div style={{fontSize:11,color:"var(--text2)",marginTop:8,lineHeight:1.6}}>Expires {selected.warrantyExpiry}{selected.warrantyStart?` · started ${selected.warrantyStart}`:""}{selected.warrantyCoverage?<><br/>Covers: {selected.warrantyCoverage}</>:null}{selected.warrantyTicketRef?<><br/>Ticket: <span className="mono" style={{color:AC}}>{selected.warrantyTicketRef}</span></>:null}</div>}
+          {(selected.warrantyNotices||[]).length>0&&<div style={{marginTop:8,fontSize:10,color:"var(--text3)"}}>Notices: {(selected.warrantyNotices||[]).slice(-3).map((n,i)=><span key={i} style={{display:"inline-block",border:"1px solid var(--border)",borderRadius:8,padding:"1px 7px",marginRight:5}}>{new Date(n.at).toLocaleDateString("en-ZA")} · {(n.channels||[]).join("+")||"logged"}</span>)}</div>}
+          {selW.state==="expired"&&!selected.warrantyExpiredNoticeAt&&<div style={{fontSize:10,color:"#F59E0B",marginTop:6}}>The client has not been told this warranty has expired.</div>}
+        </div>
+        <div className="cmdb-detail-grid">{[["Asset Tag",selected.assetTag],["Manufacturer",selected.manufacturer],["Model",selected.modelNumber],["Serial Number",selected.serialNumber],["Hostname",selected.hostname],["Operating System",selected.operatingSystem],["IP Address",selected.ipAddress],["MAC Address",selected.macAddress],["Customer",selected.customerNameSnapshot||"Unassigned"],["Location",selected.location],["Assigned Engineer",selected.assignedEngineer],["Purchase Date",selected.purchaseDate]].map(([l,v])=><div className="detail-row" key={l}><div className="detail-key">{l}</div><div className="detail-val">{v||"—"}</div></div>)}</div>
         <div className="divider"/><div className="mini-section-title">Notes</div><div style={{fontSize:11,color:"var(--text2)",lineHeight:1.6,background:"var(--bg)",border:"1px solid var(--border)",borderRadius:8,padding:10}}>{selected.notes||"No CMDB notes recorded."}</div>
         <div className="divider"/><div className="mini-section-title">Linked service history <span style={{fontWeight:500,color:"var(--text4)"}}>({linkedTickets.length})</span></div>
         {linkedTickets.length===0?<div style={{fontSize:11,color:"var(--text3)",padding:"8px 0"}}>No tickets are linked to this asset yet.</div>:<div style={{overflowX:"auto"}}><table className="data-table"><thead><tr><th>Ticket</th><th>Issue</th><th>Status</th><th>Date</th></tr></thead><tbody>{linkedTickets.sort((a,b)=>new Date(b.createdAt||0)-new Date(a.createdAt||0)).slice(0,12).map(t=><tr key={t.ref}><td className="mono" style={{color:AC}}>{t.ref}</td><td>{t.issueTitle||t.problemDescription||"—"}</td><td>{ST[t.status]?.l||t.status}</td><td className="mono">{t.createdAt?new Date(t.createdAt).toLocaleDateString("en-ZA"):"—"}</td></tr>)}</tbody></table></div>}
@@ -3808,6 +4002,59 @@ function NotificationCenter({role,adminUser,tickets,onOpenTicket,showToast}){
    PDF is built in jobcard.js (jsPDF). Client copy hides internal notes.
 ════════════════════════════════════════════════════ */
 const DEPT_COLORS={Engineer:"#00C896",Sales:"#6366F1",Management:"#8B5CF6",Support:"#0EA5E9",Team:"#64748B"};
+/* Records the warranty we give on our work: saved on the ticket and as a CMDB asset so expiry can be tracked. */
+function WorkmanshipWarrantyCard({ticket,role,adminUser,showToast}){
+  const canWrite=canAny(role,"assets.write");
+  const ww=ticket.workmanshipWarranty||null;
+  const [months,setMonths]=useState(String(ww?.months||3));
+  const [start,setStart]=useState(ww?.start||new Date().toISOString().slice(0,10));
+  const [cov,setCov]=useState(ww?.coverage||"");
+  const [busy,setBusy]=useState(false);
+  if(!canWrite&&!ww) return null;
+  const expiry=addMonthsISO(start,Number(months));
+  const typeFor=t=>/laptop/i.test(t||"")?"Laptop":/desktop|all-in-one/i.test(t||"")?"Desktop":/server/i.test(t||"")?"Server":/printer/i.test(t||"")?"Printer":/network/i.test(t||"")?"Network":/phone|tablet/i.test(t||"")?"Mobile":"Other";
+  const save=async()=>{
+    if(!expiry){showToast("Enter a start date and a duration in months","error");return;}
+    setBusy(true);
+    try{
+      const assetId=ticket.assetId||makeAssetId(ticket)||`ast_${cimopHash(ticket.ref)}`;
+      const customerId=ticket.customerId||makeCustomerId(ticket)||"";
+      const ref=db.collection("assets").doc(assetId);
+      const snap=await ref.get(); const ex=snap.exists?snap.data():{};
+      await ref.set({
+        id:assetId,schemaVersion:1,
+        name:ex.name||[ticket.manufacturer,ticket.modelNumber].filter(Boolean).join(" ")||ticket.deviceType||"Serviced device",
+        deviceType:ex.deviceType||typeFor(ticket.deviceType),manufacturer:ex.manufacturer||ticket.manufacturer||"",modelNumber:ex.modelNumber||ticket.modelNumber||"",serialNumber:ex.serialNumber||ticket.serialNumber||"",
+        customerId:ex.customerId||customerId,customerNameSnapshot:ex.customerNameSnapshot||ticket.clientName||ticket.name||"",customerCompanySnapshot:ex.customerCompanySnapshot||ticket.company||"",
+        customerEmailSnapshot:ticket.email||ex.customerEmailSnapshot||"",customerPhoneSnapshot:ticket.phone||ex.customerPhoneSnapshot||"",
+        status:ex.status||"active",criticality:ex.criticality||"medium",assignedEngineer:ex.assignedEngineer||ticket.assignedEngineer||"Unassigned",
+        warrantyType:"workmanship",warrantyStart:start,warrantyMonths:Number(months),warrantyExpiry:expiry,warrantyStatus:"active",warrantyCoverage:cov.trim(),warrantyTicketRef:ticket.ref,
+        warrantyExpiredNoticeAt:null,
+        sourceTicketRefs:firebase.firestore.FieldValue.arrayUnion(ticket.ref),lastServiceAt:ts(),source:ex.source||"job-card",
+        createdAt:ex.createdAt||ts(),updatedAt:ts()
+      },{merge:true});
+      await fsUpdate(ticket.ref,{workmanshipWarranty:{months:Number(months),start,expiry,coverage:cov.trim(),assetId}});
+      try{await fsAppendTimeline(ticket.ref,{type:"update",title:"Workmanship warranty recorded",detail:`${months} month(s), expires ${expiry}${cov.trim()?` · ${cov.trim()}`:""}`,actorUid:adminUser?.uid||null,actorEmail:adminUser?.email||null,actorName:adminUser?.email||"Team member",actorRole:role});}catch(e){}
+      showToast("Warranty recorded and device added to CMDB ✓");
+    }catch(e){console.error(e);showToast(e&&e.code==="permission-denied"?"Permission denied: only managers can write to the CMDB.":(e.message||"Could not save warranty"),"error");}
+    setBusy(false);
+  };
+  return <div>
+    <div className="divider"/>
+    <div style={{fontSize:10,fontWeight:700,color:"var(--text4)",textTransform:"uppercase",letterSpacing:"0.08em",marginBottom:8}}>Workmanship warranty</div>
+    {ww&&<div style={{fontSize:11,color:AC,marginBottom:8}}>✓ Recorded: {ww.months} month(s), expires {ww.expiry}{ww.coverage?` · ${ww.coverage}`:""}. It appears on the job card and in Assets / CMDB.</div>}
+    {canWrite&&<>
+      <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:8,marginBottom:8}}>
+        <div><div style={{fontSize:10,color:"var(--text3)",marginBottom:3}}>Starts</div><input className="field-input" type="date" style={{fontSize:12}} value={start} onChange={e=>setStart(e.target.value)}/></div>
+        <div><div style={{fontSize:10,color:"var(--text3)",marginBottom:3}}>Duration</div><select className="field-input" style={{fontSize:12}} value={months} onChange={e=>setMonths(e.target.value)}>{["1","3","6","12","24"].map(m=><option key={m} value={m}>{m} month{m==="1"?"":"s"}</option>)}</select></div>
+      </div>
+      <input className="field-input" style={{width:"100%",fontSize:12,marginBottom:6}} value={cov} onChange={e=>setCov(e.target.value)} placeholder="What it covers, e.g. Screen replacement and labour"/>
+      <div style={{fontSize:10,color:"var(--text3)",marginBottom:8}}>Expires {expiry||"—"}. This adds the device to Assets / CMDB so you can notify the client when it expires; it replaces any warranty dates already on that asset.</div>
+      <button className="btn btn-primary btn-sm" onClick={save} disabled={busy||!expiry}>{busy?"Saving…":ww?"Update warranty":"Record warranty & add to CMDB"}</button>
+    </>}
+  </div>;
+}
+
 function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
   const defaultDept=role==="engineer"?"Engineer":role==="finance"?"Sales":role==="support_agent"?"Support":"Management";
   const [audience,setAudience]=useState("client");
@@ -3959,6 +4206,7 @@ function JobCardTab({ticket,role,adminUser,showToast,onAddAction}){
       <button className="btn btn-primary btn-sm" onClick={add} disabled={adding||!txt.trim()}>{adding?"Adding…":"+ Add to job card"}</button>
     </>}
 
+    <WorkmanshipWarrantyCard ticket={ticket} role={role} adminUser={adminUser} showToast={showToast}/>
     <div className="divider"/>
     <div style={lbl}>Download or send</div>
     <div style={{display:"grid",gridTemplateColumns:"1fr 1fr",gap:6,marginBottom:14}}>
